@@ -78,6 +78,11 @@ AUTHORIZED_CHATS = {
     if x.lstrip("-").isdigit()
 }
 
+# --- Force subscribe (WZML-X style) -----------------------------------------
+# Channels / groups a user must join before using the bot. IDs (-100...) or @usernames, space or comma separated.
+# The bot must be an admin there. The owner is never checked. Empty = off.
+FSUB_IDS = [x for x in os.environ.get("FSUB_IDS", "").replace(",", " ").split() if x]
+
 # --- Log channels (the bot must be admin there; nothing else is needed) ----
 # ALL_LOG_ID is the default for the three below. Set a specific one to send that log somewhere else.
 ALL_LOG_ID = _int("ALL_LOG_ID", 0)

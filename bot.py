@@ -1533,6 +1533,88 @@ async def start_cmd(_, m):
     await reply(m, text, start_rows())
 
 
+# ------------------------------------------------------------------ force subscribe
+FSUB_LINKS = {}  # chat -> (title, join url)
+FSUB_OK = {}  # user id -> time of the last successful check
+
+
+def fsub_chat(x):
+    x = x.strip()
+    return int(x) if x.lstrip("-").isdigit() else x
+
+
+async def fsub_missing(uid):
+    """[(title, url)] of the force-sub chats the user has NOT joined (chats the bot cannot check are skipped)."""
+    if not C.FSUB_IDS or uid == C.OWNER_ID or time.time() - FSUB_OK.get(uid, 0) < 300:
+        return []
+    missing = []
+    for raw in C.FSUB_IDS:
+        chat = fsub_chat(raw)
+        try:
+            member = await app.get_chat_member(chat, uid)
+            status = str(getattr(member, "status", "")).lower()
+            joined = not any(w in status for w in ("left", "banned", "restricted")) or getattr(member, "is_member", False)
+        except errors.UserNotParticipant:
+            joined = False
+        except Exception as e:  # noqa: BLE001 - bot not admin / bad id: never lock everybody out
+            log.warning("FSUB check for %s failed: %r (is the bot an admin there?)", raw, e)
+            continue
+        if joined:
+            continue
+        if chat not in FSUB_LINKS:
+            try:
+                info = await app.get_chat(chat)
+                url = getattr(info, "invite_link", None) or (
+                    f"https://t.me/{info.username}" if getattr(info, "username", None) else None
+                )
+                if not url:
+                    url = await app.export_chat_invite_link(chat)
+                FSUB_LINKS[chat] = (info.title or "Join", url)
+            except Exception as e:  # noqa: BLE001
+                log.warning("FSUB link for %s failed: %r", raw, e)
+                FSUB_LINKS[chat] = ("Join Channel", None)
+        missing.append(FSUB_LINKS[chat])
+    if not missing:
+        FSUB_OK[uid] = time.time()
+    return missing
+
+
+def fsub_view(missing):
+    text = (
+        "<b>Access Denied!</b>\n\n"
+        "You have to join our channel(s) first to use this bot.\n"
+        "Join below, then press <b>Try Again</b>."
+    )
+    rows = [[B(f"Join {title}", url=url, style=GREEN)] for title, url in missing if url]
+    rows.append([B("Try Again", "fs|retry", BLUE)])
+    return text, rows
+
+
+@app.on_message(filters.regex(r"^/") & (filters.private | filters.group), group=-2)
+async def fsub_gate(_, m):
+    if not C.FSUB_IDS or not m.from_user or not authorized(m):
+        return
+    if (m.text or "").split()[0].lower().lstrip("/").split("@")[0] == "start":
+        return
+    missing = await fsub_missing(m.from_user.id)
+    if missing:
+        text, rows = fsub_view(missing)
+        await reply(m, text, rows)
+        m.stop_propagation()
+
+
+@app.on_callback_query(filters.regex(r"^fs\|"))
+async def fsub_cb(_, q):
+    missing = await fsub_missing(q.from_user.id)
+    if missing:
+        return await q.answer("You have not joined all the channels yet!", show_alert=True)
+    await q.answer("Thank you! You can use the bot now.", show_alert=True)
+    try:
+        await q.message.delete()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @app.on_message(filters.command(cmds("help", "h")))
 async def help_cmd(_, m):
     if authorized(m):

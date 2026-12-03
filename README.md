@@ -90,3 +90,6 @@ Settings and thumbnails are kept in the Docker volume `data`. Update later:
 - Log channels use the WZML-X message format. `LINKS_LOG_ID` = leech started, `MIRROR_LOG_ID` = uphoster started / done, `LEECH_LOG_ID` = copy of every leeched file. The user also gets "Task Started" in the bot PM.
 - Metadata: a value can be empty (`title=` clears that tag). New **Remove Metadata** switch (default OFF): ON strips all metadata and ignores the values.
 - `/us` panels use the WZML-X layout.
+
+## Force subscribe
+Set `FSUB_IDS=-1001234567890 @mychannel` (bot must be admin there). Users who have not joined get an "Access Denied" message with Join buttons and a **Try Again** button. The owner is never checked, `/start` always works.

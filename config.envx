@@ -33,6 +33,8 @@ DATABASE_URL=
 # User IDs / group IDs allowed to use the bot, comma separated. The owner is always allowed.
 # You can also use /a and /ua inside Telegram.
 AUTHORIZED_CHATS=
+# Force subscribe: users must join these channels first (IDs like -100123.. or @username, space separated; bot = admin)
+FSUB_IDS=
 
 # --- Commands ------------------------------------------------------
 # COMMAND_SUFFIX=1  ->  /leech1 /l1 /usetting1 /us1 /status1 /stats1 ...   (/start never changes)
