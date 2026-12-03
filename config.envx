@@ -71,7 +71,7 @@ YTDLP_LIMIT=0
 # ━━━━━━━━━━━━━━━━━━━━━━━━━  SPEED  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Multi-session fast uploader (falls back to the normal uploader if anything goes wrong).
 FAST_UPLOAD=1
-UPLOAD_SESSIONS=12
+UPLOAD_SESSIONS=16
 UPLOAD_WORKERS=6
 # Files of one task uploaded at the same time. 1 keeps the order of episodes, 2-3 is faster for many files.
 UPLOAD_PARALLEL=1

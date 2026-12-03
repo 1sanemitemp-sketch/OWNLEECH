@@ -539,7 +539,7 @@ def header_name(cd):
 async def probe(link):
     """(is_direct, real file name or None). The name comes from the server, exactly as it is."""
     try:
-        async with SESSION.get(link, headers=UA, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=15)) as r:
+        async with SESSION.get(link, headers=UA, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=6)) as r:
             direct = not r.headers.get("Content-Type", "").lower().startswith("text/html")
             return direct, header_name(r.headers.get("Content-Disposition"))
     except Exception:  # noqa: BLE001
@@ -575,8 +575,9 @@ def tick(t, done):
     """Update processed bytes and a smoothed speed (used by extract / archive / split)."""
     t.done = done
     now = time.time()
-    if now - t._t >= 1:
-        t.speed = max((done - t._c) / (now - t._t), 0)
+    if now - t._t >= 0.5:
+        inst = max((done - t._c) / (now - t._t), 0)
+        t.speed = inst if not t.speed else t.speed * 0.7 + inst * 0.3  # smooth: no jumping MB/s <-> KB/s
         t._c, t._t = done, now
 
 
@@ -1345,10 +1346,11 @@ async def run_task(t):
     s = S.get(t.uid)
     try:
         os.makedirs(t.dir, exist_ok=True)
-        if t.thumb_link:
-            await fetch_thumb(t)
+        thumb_job = asyncio.ensure_future(fetch_thumb(t)) if t.thumb_link else None
         t.status = "Download"
         await download(t)
+        if thumb_job:
+            await thumb_job
         if t.cancel:
             raise Cancelled
         t.speed = 0

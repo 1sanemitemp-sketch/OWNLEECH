@@ -132,7 +132,7 @@ TASKS_PER_PAGE = max(1, _int("TASKS_PER_PAGE", 5))
 # --- Upload speed ---------------------------------------------------------
 # Multi-session parallel uploader. Falls back to the library uploader if anything goes wrong.
 FAST_UPLOAD = _bool("FAST_UPLOAD", True)
-UPLOAD_SESSIONS = max(1, min(_int("UPLOAD_SESSIONS", 12), 20))  # parallel MTProto connections per file
+UPLOAD_SESSIONS = max(1, min(_int("UPLOAD_SESSIONS", 16), 20))  # parallel MTProto connections per file
 UPLOAD_WORKERS = max(1, min(_int("UPLOAD_WORKERS", 6), 8))  # in-flight requests per connection
 
 # --- Repo stats (/stats -> Repo Stats) -------------------------------------

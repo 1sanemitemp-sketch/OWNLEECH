@@ -272,7 +272,7 @@ def _e(x):
     return html.escape(str(x))
 
 
-def _val(x, limit=40, secret=False):
+def _val(x, limit=400, secret=False):
     x = str(x or "").strip()
     if not x:
         return "<i>Not Exists</i>"
@@ -410,7 +410,7 @@ def _menu_value(uid, kind, s):
         return "Exists" if thumb_of(uid) else "Not Exists"
     if kind == "rclone":
         return "Exists" if rclone_of(uid) else "Not Exists"
-    return _val(s[kind], secret=(kind == "pdkey"))
+    return _val(s[kind], 1500, secret=(kind == "pdkey"))
 
 
 def _menu_exists(uid, kind, s):
@@ -598,7 +598,7 @@ def _leech(uid, s, user):
         f"┠ <b>Leech Suffix</b> → {_val(s['suffix'])}\n"
         f"┠ <b>Leech Remove</b> → {_val(s['remove'])}\n"
         f"┠ <b>Leech Replace</b> → {_val(s['replace'])}\n"
-        f"┠ <b>Leech Caption</b> → {_val(s['caption'])}\n"
+        f"┠ <b>Leech Caption</b> → {_val(s['caption'], 900)}\n"
         f"┠ <b>Caption Font</b> → {FONTS[s['font']][0]}\n"
         f"┠ <b>Leech Auto Rename</b> → {_val(s['rename'])}\n"
         f"┠ <b>Leech Metadata</b> → {'Remove All' if s['rmeta'] else _val(s['meta'])}\n"
