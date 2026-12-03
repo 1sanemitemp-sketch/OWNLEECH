@@ -162,13 +162,21 @@ async def run(*cmd, cwd=None):
     return p.returncode, out.decode(errors="ignore"), err.decode(errors="ignore")
 
 
+def natural_key(path):
+    """E1, E2 ... E10 order (not E1, E10, E2): digits compare as numbers, folders first-to-last."""
+    return [
+        [(0, int(x)) if x.isdigit() else (1, x.lower()) for x in re.split(r"(\d+)", part) if x != ""]
+        for part in path.split(os.sep)
+    ]
+
+
 def list_files(d):
     out = []
     for root, _, fs in os.walk(d):
         for f in fs:
             if not f.endswith(".aria2"):
                 out.append(os.path.join(root, f))
-    return sorted(out)
+    return sorted(out, key=natural_key)
 
 
 def authorized(m):
@@ -226,6 +234,7 @@ class Task:
         self.new_name = name
         self.thumb_link = thumb_link
         self.thumb = None
+        self.cover = None
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain uphoster)
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
@@ -247,14 +256,15 @@ class Task:
 
 
 # ------------------------------------------------------------------ status (WZML-X style)
-def render(t):
+def render(t, n=None):
     pct = (t.done / t.total * 100) if t.total else 0
     elapsed = time.time() - t.start
     eta = ((t.total - t.done) / t.speed) if t.speed and t.total else 0
     src = t.cmd_link or t.link or ""
     link = f' <a href="{html.escape(src, quote=True)}">[Link]</a>' if src.startswith(("http://", "https://")) else ""
+    num = f"<b>{n}.</b> " if n else ""
     return (
-        f"<code>{html.escape(U.shorten(t.name or 'Fetching info...', 60))}</code>\n"
+        f"{num}<b><i>{html.escape(t.name or 'Fetching info...')}</i></b>\n"
         f"<b>Task By</b> {t.mention} ( <code>#ID{t.uid}</code> ){link}\n"
         f"┟ [{U.bar(pct)}] {pct:.2f}%\n"
         f"┠ <b>Processed</b> → {U.hsize(t.done)} of {U.hsize(t.total)}\n"
@@ -263,7 +273,7 @@ def render(t):
         f"┠ <b>Time</b> → {U.htime(elapsed)} of {U.htime(elapsed + eta)} ( {U.htime(eta)} )\n"
         f"┠ <b>Engine</b> → {LIB_LABEL}\n"
         f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #{'Uphoster' if t.mode == 'pd' else 'Leech'}\n"
+        f"┠ <b>Out Mode</b> → #{'PixelDrain' if t.mode == 'pd' else 'Leech'}\n"
         f"┖ <b>Stop</b> → /c{SUF}_{t.id}"
     )
 
@@ -303,7 +313,7 @@ def status_view(chat_id, page):
     pages = max(1, math.ceil(len(ts) / C.TASKS_PER_PAGE))
     page = min(max(page, 0), pages - 1)
     chunk = ts[page * C.TASKS_PER_PAGE : (page + 1) * C.TASKS_PER_PAGE]
-    text = "\n\n".join(render(t) for t in chunk) + "\n\n" + stats_block(len(ts))
+    text = "\n\n".join(render(t, page * C.TASKS_PER_PAGE + i) for i, t in enumerate(chunk, 1)) + "\n\n" + stats_block(len(ts))
     if pages > 1:
         rows = [
             [
@@ -427,9 +437,12 @@ async def start_aria():
     raise RuntimeError("aria2 did not start")
 
 
-async def dl_aria(t):
+async def dl_aria(t, real_name=None):
     t.engine = "Aria2"
-    gid = await rpc("aria2.addUri", [t.link], {"dir": t.dir})
+    opts = {"dir": t.dir}
+    if real_name:  # exact name from the server (Content-Disposition): never guessed from the URL
+        opts["out"] = real_name
+    gid = await rpc("aria2.addUri", [t.link], opts)
     t.gid = gid
     while True:
         if t.cancel:
@@ -503,18 +516,43 @@ async def dl_ytdlp(t):
         raise
 
 
-async def is_direct(link):
+def header_name(cd):
+    """File name from a Content-Disposition header (filename* wins), or None."""
+    if not cd:
+        return None
+    m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cd, re.I)
+    if m:
+        name = urllib.parse.unquote(m.group(1).strip().strip('"'))
+    else:
+        m = re.search(r'filename\s*=\s*"([^"]+)"', cd, re.I) or re.search(r"filename\s*=\s*([^;]+)", cd, re.I)
+        if not m:
+            return None
+        name = m.group(1).strip().strip('"')
+        try:  # servers often send UTF-8 bytes as latin-1 text
+            name = name.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    name = os.path.basename(name.replace("\\", "/")).strip()
+    return U.safe_filename(name) if name else None
+
+
+async def probe(link):
+    """(is_direct, real file name or None). The name comes from the server, exactly as it is."""
     try:
         async with SESSION.get(link, headers=UA, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=15)) as r:
-            return not r.headers.get("Content-Type", "").lower().startswith("text/html")
+            direct = not r.headers.get("Content-Type", "").lower().startswith("text/html")
+            return direct, header_name(r.headers.get("Content-Disposition"))
     except Exception:  # noqa: BLE001
-        return True
+        return True, None
 
 
 async def download(t):
-    if await is_direct(t.link):
+    direct, real = await probe(t.link)
+    if real:
+        log.info("task %s: server file name = %r", t.id, real)
+    if direct:
         try:
-            await dl_aria(t)
+            await dl_aria(t, real)
             return
         except (Cancelled, LimitError):
             raise
@@ -564,13 +602,40 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
     return rc, tail.decode(errors="ignore")
 
 
+def archive_sets(files):
+    """(first volumes in natural order, every volume that belongs to an archive).
+
+    Handles name.part1.rar / name.7z.001 / name.zip.001 / name.r00 / name.z01: only the first volume is
+    extracted (7z finds the rest by itself) and every volume is deleted afterwards.
+    """
+    firsts, vols = [], set()
+    for f in files:
+        low = f.lower()
+        m = re.search(r"\.part0*(\d+)\.rar$", low)
+        if m:
+            vols.add(f)
+            if int(m.group(1)) == 1:
+                firsts.append(f)
+        elif re.search(r"\.(7z|zip|rar|tar|gz|xz|bz2)\.\d{3}$", low):
+            vols.add(f)
+            if low.endswith(".001"):
+                firsts.append(f)
+        elif re.search(r"\.(r\d{2}|z\d{2})$", low):
+            vols.add(f)
+        elif low.endswith(ARCH):
+            vols.add(f)
+            firsts.append(f)
+    return sorted(firsts, key=natural_key), vols
+
+
 async def extract(t):
     t.status = "Extract"
+    out = os.path.join(t.dir, "extracted")
     for _ in range(2):  # 2 passes handle .tar.gz
-        archives = [f for f in list_files(t.dir) if f.lower().endswith(ARCH)]
+        archives, vols = archive_sets(list_files(t.dir))
         if not archives:
             break
-        t.total = sum(os.path.getsize(f) for f in archives)
+        t.total = sum(os.path.getsize(f) for f in vols)
         t.done = t.speed = t._c = 0
         t._t = time.time()
         base = 0
@@ -579,13 +644,15 @@ async def extract(t):
                 raise Cancelled
             size = os.path.getsize(f)
             t.name = os.path.basename(f)
-            out = os.path.join(t.dir, "extracted")
-            rc, tail = await run_7z(t, ["7z", "x", f, f"-o{out}", "-y", "-bsp1"], size, base)
+            # -aou: a file that already exists is kept and the new one gets a numbered name
+            rc, tail = await run_7z(t, ["7z", "x", f, f"-o{out}", "-y", "-aou", "-bsp1"], size, base)
             if rc != 0:
                 raise RuntimeError("Extract failed: " + tail[-200:])
-            os.remove(f)
             base += size
             t.done = base
+        for v in vols:
+            if os.path.exists(v):
+                os.remove(v)
     return list_files(t.dir)
 
 
@@ -626,29 +693,17 @@ def unique_path(d, name):
     return path
 
 
-def spaces_only(files):
-    """Last safety net: no file leaves the bot with underscores in its name (spaces look like the original title)."""
-    out = []
-    for f in files:
-        d, n = os.path.split(f)
-        new = U.tidy_name(n)
-        if new != n:
-            dst = unique_path(d, new)
-            os.rename(f, dst)
-            f = dst
-        out.append(f)
-    return out
+async def smart_names(t, files, s, auto=True):
+    """Auto rename (skipped when -n was used) -> remove / replace -> prefix / suffix (+ caption name).
 
-
-async def smart_names(t, files, s):
-    """Auto rename -> underscores to spaces -> remove / replace -> prefix / suffix (+ caption name)."""
+    Underscores are never touched: "Name_2.mkv" stays "Name_2.mkv" and "Name 2.mkv" stays "Name 2.mkv".
+    """
     out = []
     for f in files:
         d, n = os.path.split(f)
         core = n
-        if s["rename"]:
+        if auto and s["rename"]:
             core = await R.auto_renamed(s["rename"], n, f)
-        core = U.tidy_name(core)
         core = U.clean_name(core, s)
         final = U.affix_name(core, s)
         if final != n:
@@ -691,6 +746,11 @@ def meta_args(text, name, spec=""):
     return args
 
 
+async def chapter_count(path):
+    rc, out, _ = await run("ffprobe", "-v", "error", "-show_chapters", "-of", "csv=p=0", path)
+    return len([x for x in out.splitlines() if x.strip()]) if rc == 0 else 0
+
+
 async def apply_metadata(t, files, s):
     """Leech Metadata: write the user's metadata with an ffmpeg stream copy (no re-encode). Never fails the task."""
     if not (s["rmeta"] or any(s[k] for k in S.META_KEYS)):
@@ -701,12 +761,12 @@ async def apply_metadata(t, files, s):
         if U.media_kind(f) not in ("video", "audio"):
             continue
         name = os.path.basename(f)
-        if s["rmeta"]:  # strip every tag (stream languages stay, they are not metadata titles)
-            args = [
-                "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact",
-                "-flags:a", "+bitexact", "-metadata:s:v", "title=", "-metadata:s:a", "title=",
-                "-metadata:s:s", "title=",
-            ]
+        if s["rmeta"]:  # like WZML-X "title=": titles are cleared, languages / chapters stay
+            n_ch = await chapter_count(f)
+            args = ["-map_metadata:g", "-1"]
+            for i in range(n_ch):
+                args += [f"-map_metadata:c:{i}", "-1"]
+            args += ["-metadata:s:v", "title=", "-metadata:s:a", "title=", "-metadata:s:s", "title="]
         else:
             args = (
                 meta_args(s["meta"], name) + meta_args(s["vmeta"], name, ":s:v")
@@ -768,13 +828,15 @@ async def split_big(path, limit, equal=False, t=None):
 async def make_covers(path, dur, tag):
     """HD frame from the middle of a video -> (thumbnail under 200 KB, big HD cover)."""
     cover = os.path.join(C.DOWNLOAD_DIR, f"{tag}_cv.jpg")
-    m = C.THUMB_MAX
-    vf = f"scale='if(gt(iw,ih),min({m},iw),-2)':'if(gt(iw,ih),-2,min({m},ih))'"
-    rc, _, _ = await run(
-        "ffmpeg", "-y", "-ss", str(max(dur // 2, 0)), "-i", path, "-frames:v", "1", "-vf", vf, "-q:v", "3", cover
+    rc, _, _ = await run(  # native resolution, no scaling at all
+        "ffmpeg", "-y", "-ss", str(max(dur // 2, 0)), "-i", path, "-frames:v", "1", "-q:v", "2", cover
     )
     if rc != 0 or not os.path.exists(cover):
         return None, None
+    if os.path.getsize(cover) > 9 * 1024 * 1024:  # Telegram's limit for a cover is 10 MB
+        big = cover
+        cover = os.path.join(C.DOWNLOAD_DIR, f"{tag}_cv2.jpg")
+        await asyncio.to_thread(S.prep_cover, big, cover)
     thumb = os.path.join(C.DOWNLOAD_DIR, f"{tag}_th.jpg")
     try:
         await asyncio.to_thread(S.prep_thumb, cover, thumb)
@@ -807,9 +869,11 @@ async def fetch_thumb(t):
         with open(raw, "wb") as f:
             f.write(data)
         out = os.path.join(C.DOWNLOAD_DIR, f"{t.id}_thumb.jpg")
+        hd = os.path.join(C.DOWNLOAD_DIR, f"{t.id}_cover.jpg")
+        await asyncio.to_thread(S.prep_cover, raw, hd)  # full resolution, as downloaded
         S.prep_thumb(raw, out)
         os.remove(raw)
-        t.thumb = out
+        t.thumb, t.cover = out, hd
     except Exception as e:  # noqa: BLE001
         log.warning("thumb link failed: %s", e)
 
@@ -870,25 +934,48 @@ async def mediainfo_markup(path):
     return KB([[B("📄 MediaInfo", url=link)]]) if link else None
 
 
+LOG_WARNED = set()
+
+
+async def log_call(kind, chat, fn):
+    """Run a log-channel call; on a peer error resolve the chat once and retry; tell the owner the exact error once."""
+    try:
+        return await fn()
+    except Exception as e1:  # noqa: BLE001
+        err = e1
+        if "PEER_ID_INVALID" in str(e1) or "Peer id invalid" in str(e1):
+            try:
+                await app.get_chat(chat)
+                return await fn()
+            except Exception as e2:  # noqa: BLE001
+                err = e2
+        log.warning("log channel %s (%s) failed: %r", kind, chat, err)
+        if (kind, chat) not in LOG_WARNED:
+            LOG_WARNED.add((kind, chat))
+            try:
+                await send(
+                    app, C.OWNER_ID,
+                    f"⚠️ <b>Log channel problem</b>\n<b>{kind.upper()}_LOG_ID</b> = <code>{chat}</code>\n"
+                    f"<code>{html.escape(str(err)[:300])}</code>\n\n"
+                    "Add the bot to that channel as an <b>admin</b> (post permission) and check the ID "
+                    "(channel IDs look like <code>-100xxxxxxxxxx</code>).",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+    return None
+
+
 async def log_send(kind, text):
     """Post a text log (never raises - a missing channel or permission must not break a task)."""
     chat = C.log_id(kind)
-    if not chat:
-        return
-    try:
-        await send(app, chat, text)
-    except Exception as e:  # noqa: BLE001
-        log.warning("log channel %s (%s) failed: %r - is the bot an admin there?", kind, chat, e)
+    if chat:
+        await log_call(kind, chat, lambda: send(app, chat, text))
 
 
 async def log_copy(kind, sent):
     chat = C.log_id(kind)
-    if not chat:
-        return
-    try:
-        await app.copy_message(chat, sent.chat.id, sent.id)
-    except Exception as e:  # noqa: BLE001
-        log.warning("log channel %s (%s) copy failed: %r - is the bot an admin there?", kind, chat, e)
+    if chat:
+        await log_call(kind, chat, lambda: app.copy_message(chat, sent.chat.id, sent.id))
 
 
 class PdAuthError(RuntimeError):
@@ -980,12 +1067,12 @@ async def finish_pd(t, files, results, list_id):
     links = [f"https://pixeldrain.com/u/{fid}" for _, fid in results]
     main = f"https://pixeldrain.com/l/{list_id}" if list_id else links[0]
     lines = "\n".join(
-        f'{i}. <a href="{url}">{html.escape(U.shorten(n, 50))}</a>'
+        f'{i}. <a href="{url}">{html.escape(n)}</a>'
         for i, ((n, _), url) in enumerate(zip(results[:10], links), 1)
     )
     text = (
-        "✅ <b>Uphoster Completed</b>\n\n"
-        f"<code>{html.escape(U.shorten(t.final_name or t.name, 80))}</code>\n\n"
+        "✅ <b>PixelDrain Upload Completed</b>\n\n"
+        f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
         f"┌ <b>Size</b> : {U.hsize(total)}\n"
         f"├ <b>Files</b> : {len(files)}\n"
         f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
@@ -994,7 +1081,7 @@ async def finish_pd(t, files, results, list_id):
         f"<b>Files :</b>\n{lines}"
     )
     await notify(t, text, [[B("☁️ PixelDrain Link", url=main, style=GREEN)]])
-    spawn(log_send("mirror", f"➲  <b><u>Uphoster Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {main}"))
+    spawn(log_send("mirror", f"➲  <b><u>PixelDrain Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {main}"))
 
 
 def md5_of(path):
@@ -1033,7 +1120,8 @@ async def send_file(t, f, s, thumb, prog):
             kw["reply_markup"] = markup
 
     # HD cover: -t link / your thumbnail first, otherwise a frame taken from the video itself
-    th = cv = thumb
+    th = thumb
+    cv = (t.cover if t.thumb else S.cover_of(t.uid)) or thumb
     if is_video and not thumb:
         th, cv = await make_covers(f, dur, f"{t.id}_{tag}")
     if USER and size > C.SPLIT_SIZE:  # bigger than a bot can upload -> Premium account, then the bot copies it
@@ -1214,11 +1302,11 @@ async def finish_ok(t, files, delivered):
             except Exception:  # noqa: BLE001
                 link = None
             if link:
-                lines.append(f'<a href="{html.escape(link, quote=True)}">{html.escape(U.shorten(fname, 50))}</a>')
+                lines.append(f'<a href="{html.escape(link, quote=True)}">{html.escape(fname)}</a>')
     where = where_text(t)
     text = (
         "✅ <b>Leech Completed</b>\n\n"
-        f"<code>{html.escape(U.shorten(t.final_name or t.name, 80))}</code>\n\n"
+        f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
         f"┌ <b>Size</b> : {U.hsize(total)}\n"
         f"├ <b>Files</b> : {len(files)}\n"
         f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
@@ -1233,6 +1321,24 @@ async def finish_ok(t, files, delivered):
     if not t.private and "PM" in where and BOT_USERNAME:
         rows = [[B("📥 Open Bot PM", url=f"https://t.me/{BOT_USERNAME}", style=GREEN)]]
     await notify(t, text, rows)
+
+
+def stop_block(t, title, reason):
+    """WZML-X style stopped / failed message."""
+    total = t.total or 0
+    return (
+        f"〶 <b>{title}</b>\n│\n"
+        f"┟ <b>Due To</b> → {html.escape(reason)}\n"
+        f"┠ <b>Task Size</b> → {U.hsize(total)}\n"
+        f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
+        f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
+        f"┠ <b>Out Mode</b> → #{'PixelDrain' if t.mode == 'pd' else 'Leech'}\n"
+        f"┖ <b>Task By</b> → {t.mention}"
+    )
+
+
+def stage_word(t):
+    return "Upload" if t.status.startswith("Upload") else ("Download" if t.status == "Download" else t.status)
 
 
 async def run_task(t):
@@ -1258,9 +1364,8 @@ async def run_task(t):
             files = await make_zip(t, files)
         elif t.new_name and len(files) == 1:
             files = [rename_one(t, files[0])]
-        if not t.new_name:
-            files = await smart_names(t, files, s)
-        files = spaces_only(files)
+        files = await smart_names(t, files, s, auto=not t.new_name)
+        log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
         if t.mode == "pd":  # PixelDrain has no 2 GB limit: no splitting, no Telegram upload
             t.final_name = os.path.basename(files[0]) if len(files) == 1 else t.name
@@ -1274,14 +1379,14 @@ async def run_task(t):
         delivered = await upload_all(t, final, s)
         await finish_ok(t, final, delivered)
     except Cancelled:
-        await notify(t, f"❌ <b>Task cancelled.</b> ({t.mention})")
+        await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))
     except Exception as e:  # noqa: BLE001
         if t.cancel:
-            await notify(t, f"❌ <b>Task cancelled.</b> ({t.mention})")
+            await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))
         else:
             if not isinstance(e, LimitError):
                 log.exception("task failed")
-            await notify(t, f"❌ <b>Task Failed</b> ({t.mention})\n<code>{html.escape(str(e)[:500])}</code>")
+            await notify(t, stop_block(t, f"{stage_word(t)} Failed!", str(e)[:500]))
     finally:
         t.finished = True
         TASKS.pop(t.id, None)
@@ -1298,12 +1403,12 @@ async def run_task(t):
 
 
 # ------------------------------------------------------------------ command parsing
-FLAGS = {"-z", "-zip", "-e", "-n", "-t"}
+FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd"}
 
 
 def parse(tokens):
     link = None
-    z = e = False
+    z = e = pd = False
     name = thumb = None
     i = 0
     while i < len(tokens):
@@ -1312,6 +1417,8 @@ def parse(tokens):
             z = True
         elif tk == "-e":
             e = True
+        elif tk == "-pd":
+            pd = True
         elif tk == "-n":
             parts = []
             i += 1
@@ -1326,7 +1433,7 @@ def parse(tokens):
         elif (tk.startswith("http://") or tk.startswith("https://") or tk.startswith("magnet:")) and not link:
             link = tk
         i += 1
-    return link, z, e, name, thumb
+    return link, z, e, name, thumb, pd
 
 
 def _c(name, short=None):
@@ -1338,7 +1445,7 @@ def help_text(owner=False):
     lines = [
         "<b>NOTE:</b> Try each command without any argument to see more details.\n",
         f"{_c('leech', 'l')}: Start leeching to Telegram.",
-        f"{_c('uphoster', 'up')}: Upload a link to PixelDrain.",
+        f"{_c('mirror', 'm')}: Mirror a link, use <code>-pd</code> for PixelDrain.",
         f"{_c('usetting', 'us')}: User settings.",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
@@ -1360,7 +1467,7 @@ def help_text(owner=False):
 
 USER_COMMANDS = [
     ("leech", "Leech a link to Telegram • short: /l"),
-    ("uphoster", "Upload a link to PixelDrain • short: /up"),
+    ("mirror", "Mirror a link (-pd = PixelDrain) • short: /m"),
     ("usetting", "Open your settings • short: /us"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
@@ -1579,7 +1686,7 @@ USAGE_MAIN = (
     "2. In a group the files always arrive in your bot PM."
 )
 USAGE = {
-    "New-Name": "<b>New Name</b>: -n\n\n/cmd link -n new name\nNote: Works for one file. Underscores become spaces.",
+    "New-Name": "<b>New Name</b>: -n\n\n/cmd link -n new name\nNote: Works for one file. Remove / replace / prefix / suffix still apply.",
     "Extract/Zip": (
         "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e (extract archives)\n/cmd link -z (zip the files)\n"
         "/cmd link -e -z (extract and zip)\nNote: When both are added it will extract first and then zip."
@@ -1591,13 +1698,26 @@ USAGE = {
 }
 
 
-def usage_text(cmd):
-    return USAGE_MAIN.replace("/cmd", cmd)
+USAGE_PD = "<b>PixelDrain</b>: -pd\n\n/cmd link -pd\nUploads the file to PixelDrain with your API key (set it in /us). File names stay exactly as they are."
+
+
+def usage_items(key):
+    items = dict(USAGE)
+    if key == "mirror":
+        items = {"PixelDrain": USAGE_PD, **items}
+    return items
+
+
+def usage_text(cmd, key="leech"):
+    text = USAGE_MAIN.replace("/cmd", cmd)
+    if key == "mirror":
+        text += "\n3. A destination is needed: add <code>-pd</code> for PixelDrain."
+    return text
 
 
 def usage_rows(cmd_key):
     rows, row = [], []
-    for name in USAGE:
+    for name in usage_items(cmd_key):
         row.append(B(name, f"hp|{cmd_key}|{name}", GREEN))
         if len(row) == 2:
             rows.append(row)
@@ -1608,28 +1728,38 @@ def usage_rows(cmd_key):
     return rows
 
 
+async def close_with_command(q):
+    """Close = delete the panel AND the command message that opened it (like WZML-X)."""
+    msg = q.message
+    cmd = getattr(msg, "reply_to_message", None)
+    for target in (msg, cmd):
+        if target is None:
+            continue
+        try:
+            await target.delete()
+        except Exception:  # noqa: BLE001 - e.g. the bot may not delete user messages in a group
+            pass
+
+
 @app.on_callback_query(filters.regex(r"^hp\|"))
 async def usage_cb(_, q):
     _, key, name = q.data.split("|", 2)
     if name == "close":
-        try:
-            await q.message.delete()
-        except Exception:  # noqa: BLE001
-            pass
+        await close_with_command(q)
         return await q.answer()
-    cmd = f"/{'uphoster' if key == 'pd' else 'leech'}{SUF}"
+    cmd = f"/{'mirror' if key == 'mirror' else 'leech'}{SUF}"
     if name == "back":
-        await edit(q.message, usage_text(cmd), usage_rows(key))
-    elif name in USAGE:
+        await edit(q.message, usage_text(cmd, key), usage_rows(key))
+    elif name in usage_items(key):
         await edit(
-            q.message, USAGE[name].replace("/cmd", cmd),
+            q.message, usage_items(key)[name].replace("/cmd", cmd),
             [[B("Back", f"hp|{key}|back", RED), B("Close", "hp|x|close", RED)]],
         )
     await q.answer()
 
 
 async def launch(m, mode="leech", tokens=None):
-    """Shared start of /leech and /uphoster."""
+    """Shared start of /leech and /mirror."""
     if not authorized(m):
         return
     if not m.from_user:
@@ -1638,10 +1768,20 @@ async def launch(m, mode="leech", tokens=None):
         tokens = (m.text or "").split()[1:]
         if m.reply_to_message and (m.reply_to_message.text or m.reply_to_message.caption):
             tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
-    link, z, e, name, thumb = parse(tokens)
-    key = "pd" if mode == "pd" else "leech"
+    link, z, e, name, thumb, pd = parse(tokens)
+    key = "mirror" if mode == "mirror" else "leech"
     if not link:
-        return await reply(m, usage_text(f"/{'uphoster' if mode == 'pd' else 'leech'}{SUF}"), usage_rows(key))
+        return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
+    if mode == "mirror":
+        if not pd:
+            return await reply(
+                m,
+                "❌ <b>No destination.</b> Add <code>-pd</code> to upload to PixelDrain:\n"
+                f"<code>/m{SUF} link -pd</code>",
+            )
+        mode = "pd"
+    elif pd:
+        return await reply(m, f"❌ <code>-pd</code> works with <code>/m{SUF}</code>, not with /leech.")
     if link.startswith("magnet:") or link.lower().split("?")[0].endswith(".torrent"):
         return await reply(m, "❌ Torrent / magnet links are not supported.")
 
@@ -1672,7 +1812,7 @@ async def launch(m, mode="leech", tokens=None):
     S.bump_daily(uid)
     t = Task(m, link, z, e, name, thumb, dests, mode)
     TASKS[t.id] = t
-    started = "Uphoster" if mode == "pd" else "Leech"
+    started = "PixelDrain Mirror" if mode == "pd" else "Leech"
     try:
         msg_link = f"<a href='{html.escape(m.link, quote=True)}'>Click Here</a>"
     except Exception:  # noqa: BLE001
@@ -1695,9 +1835,9 @@ async def leech_cmd(_, m):
     await launch(m, "leech")
 
 
-@app.on_message(filters.command(cmds("uphoster", "up")))
-async def uphoster_cmd(_, m):
-    await launch(m, "pd")
+@app.on_message(filters.command(cmds("mirror", "m")))
+async def mirror_cmd(_, m):
+    await launch(m, "mirror")
 
 
 # ------------------------------------------------------------------ handlers: status & cancel
@@ -1770,7 +1910,7 @@ async def cancel_cmd(_, m):
         return await reply(m, "You have no running tasks.")
     if len(mine) == 1:
         return await reply(m, await do_cancel(uid, mine[0].id))
-    lines = "\n".join(f"/c{SUF}_{t.id} — <code>{html.escape(U.shorten(t.name or t.link, 40))}</code>" for t in mine)
+    lines = "\n".join(f"/c{SUF}_{t.id} — <code>{html.escape(t.name or t.link)}</code>" for t in mine)
     await reply(m, "You have several tasks. Tap the one to cancel:\n\n" + lines)
 
 
@@ -1852,6 +1992,7 @@ def is_image_msg(m):
 async def save_thumb_from(m, uid):
     raw = await m.download(file_name=str(S.THUMBS / f"{uid}_raw"))
     try:
+        S.prep_cover(raw, S.THUMBS / f"{uid}_hd.jpg")
         S.prep_thumb(raw, S.THUMBS / f"{uid}.jpg")
     finally:
         if os.path.exists(raw):
@@ -1869,7 +2010,7 @@ async def usetting_cmd(_, m):
     parts = (m.text or m.caption or "").split(maxsplit=3)
     if len(parts) >= 2 and parts[1].lower() in ("-s", "-set"):
         if len(parts) < 3:
-            return await reply(m, f"Usage: <code>/us -s key value</code>\nKeys: <code>{S.KEYS_HELP}</code>")
+            return await reply(m, S.SET_USAGE)
         key = parts[2]
         value = parts[3] if len(parts) > 3 else ""
         if key.lower() == "thumb":
@@ -1880,7 +2021,7 @@ async def usetting_cmd(_, m):
             if value.strip() in ("-", "none", "None"):
                 S.delete_thumb(uid)
                 return await reply(m, "✅ <b>Thumbnail</b> removed.")
-            return await reply(m, "❌ Reply to a photo with <code>/us -s thumb</code> (or send <code>-</code> to remove).")
+            return await reply(m, S.SET_USAGE)
         return await reply(m, S.set_direct(uid, key, value))
     text, rows = S.panel(uid, "main", m.from_user)
     await reply(m, text, rows)
@@ -1916,10 +2057,7 @@ async def us_cb(_, q):
     target, note = "main", None
 
     if act == "close":
-        try:
-            await msg.delete()
-        except Exception:  # noqa: BLE001
-            pass
+        await close_with_command(q)
         return await q.answer()
     if act == "go":
         target = args[0]

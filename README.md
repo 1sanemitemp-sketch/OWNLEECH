@@ -86,7 +86,7 @@ Settings and thumbnails are kept in the Docker volume `data`. Update later:
 
 ## v1.7.0 notes
 - `/leech` without a link shows the WZML-X style usage with one button per argument.
-- `/uphoster` (`/up`): same download pipeline, but the files go to **PixelDrain** (no 2GB limit, no split). Set your key in `/us` -> Mirror Settings -> PixelDrain Tools (or `PIXELDRAIN_KEY` for everybody). Results are sent as links.
+- `/mirror` (`/m`) with `-pd`: same download pipeline, but the files go to **PixelDrain** (`/m link -pd`) (no 2GB limit, no split). Set your key in `/us` -> Mirror Settings -> PixelDrain Tools (or `PIXELDRAIN_KEY` for everybody). Results are sent as links.
 - Log channels use the WZML-X message format. `LINKS_LOG_ID` = leech started, `MIRROR_LOG_ID` = uphoster started / done, `LEECH_LOG_ID` = copy of every leeched file. The user also gets "Task Started" in the bot PM.
 - Metadata: a value can be empty (`title=` clears that tag). New **Remove Metadata** switch (default OFF): ON strips all metadata and ignores the values.
 - `/us` panels use the WZML-X layout.

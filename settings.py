@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import os
+import shutil
 import re
 import time
 from pathlib import Path
@@ -53,6 +54,8 @@ if db.init():  # MongoDB is the source of truth when DATABASE_URL is set
             db.user_set(_uid, _data)
     for _uid, _blob in db.files_all("thumb").items():
         (THUMBS / f"{_uid}.jpg").write_bytes(_blob)
+    for _uid, _blob in db.files_all("cover").items():
+        (THUMBS / f"{_uid}_hd.jpg").write_bytes(_blob)
     for _uid, _blob in db.files_all("rclone").items():
         (RCLONE / f"{_uid}.conf").write_bytes(_blob)
 
@@ -63,7 +66,7 @@ DEFAULT = {
     "remove": "",  # comma separated words
     "replace": "",  # comma separated  old:new  pairs
     "caption": "",  # template, empty = file name
-    "font": "bold",
+    "font": "default",
     "rename": "",  # auto rename template
     "shots": 0,  # screenshots per video (0 = off)
     "split": 0,  # split size in bytes (0 = auto / max)
@@ -136,17 +139,26 @@ def thumb_of(uid):
     return str(p) if p.exists() else None
 
 
+def cover_of(uid):
+    """Full resolution copy of the user's thumbnail (used as the HD video cover)."""
+    p = THUMBS / f"{uid}_hd.jpg"
+    return str(p) if p.exists() else None
+
+
 def delete_thumb(uid):
-    p = THUMBS / f"{uid}.jpg"
-    if p.exists():
-        p.unlink()
+    for p in (THUMBS / f"{uid}.jpg", THUMBS / f"{uid}_hd.jpg"):
+        if p.exists():
+            p.unlink()
     db.file_del("thumb", uid)
+    db.file_del("cover", uid)
 
 
 def sync_thumb(uid):
     """Push the saved thumbnail of ``uid`` to MongoDB (no-op without DATABASE_URL)."""
     if db.ENABLED and thumb_of(uid):
         db.file_set("thumb", uid, Path(thumb_of(uid)).read_bytes())
+    if db.ENABLED and cover_of(uid):
+        db.file_set("cover", uid, Path(cover_of(uid)).read_bytes())
 
 
 def sync_rclone(uid):
@@ -155,9 +167,9 @@ def sync_rclone(uid):
 
 
 def prep_thumb(src, dst, max_bytes=200 * 1024):
-    """Save an image as a JPEG thumbnail: as big as possible (up to C.THUMB_MAX) but under 200 KB."""
+    """Small JPEG thumbnail (under 200 KB). The HD picture is sent separately as the video cover."""
     im = Image.open(src).convert("RGB")
-    side = C.THUMB_MAX
+    side = 1280
     while True:
         small = im.copy()
         small.thumbnail((side, side))
@@ -168,6 +180,26 @@ def prep_thumb(src, dst, max_bytes=200 * 1024):
         if side <= 320:
             return
         side = max(320, int(side * 0.8))
+
+
+def prep_cover(src, dst, max_bytes=9 * 1024 * 1024):
+    """HD cover: the image at its ORIGINAL resolution (no size limit), JPEG, only kept under Telegram's 10 MB."""
+    with open(src, "rb") as fh:
+        head = fh.read(3)
+    if head == b"\xff\xd8\xff" and os.path.getsize(src) <= max_bytes:
+        shutil.copyfile(src, dst)  # already a JPEG: untouched, zero quality loss
+        return
+    im = Image.open(src).convert("RGB")
+    for quality in (97, 92, 86, 80, 72):
+        im.save(dst, "JPEG", quality=quality, optimize=True)
+        if os.path.getsize(dst) <= max_bytes:
+            return
+    side = max(im.size)
+    while os.path.getsize(dst) > max_bytes and side > 1280:  # absurdly large image: shrink only as much as needed
+        side = int(side * 0.85)
+        small = im.copy()
+        small.thumbnail((side, side))
+        small.save(dst, "JPEG", quality=85, optimize=True)
 
 
 def rclone_of(uid):
@@ -361,7 +393,7 @@ MENUS = {
     },
     "pdkey": {
         "title": "PixelDrain Settings", "label": "PixelDrain Key", "set": "Set PixelDrain Key", "back": "pixeldrain",
-        "desc": "Your PixelDrain API key. Used by /uphoster (/up) to upload files to PixelDrain",
+        "desc": "Your PixelDrain API key. Used by /mirror -pd (/m -pd) to upload files to PixelDrain",
         "ask": 'Send your PixelDrain API key.\nGet it from <a href="https://pixeldrain.com/user/api_keys">pixeldrain.com/user/api_keys</a>',
     },
     "rclone": {
@@ -569,7 +601,7 @@ def _leech(uid, s, user):
         f"┠ <b>Leech Caption</b> → {_val(s['caption'])}\n"
         f"┠ <b>Caption Font</b> → {FONTS[s['font']][0]}\n"
         f"┠ <b>Leech Auto Rename</b> → {_val(s['rename'])}\n"
-        f"┠ <b>Leech Metadata</b> → {_val(s['meta'])}{' (Remove ON)' if s['rmeta'] else ''}\n"
+        f"┠ <b>Leech Metadata</b> → {'Remove All' if s['rmeta'] else _val(s['meta'])}\n"
         f"┖ <b>Screenshots</b> → {shots if shots else 'Disabled'}"
     )
     rows = [
@@ -681,11 +713,48 @@ KEYS_HELP = (
 )
 
 
+SET_USAGE = (
+    "⌬ <b>Set Settings Directly :</b>\n"
+    "│\n"
+    "┟ <b>Usage</b> → <code>/us -s key value</code>\n"
+    "┃\n"
+    "┠ <b>thumb</b> → reply to a photo (<code>-</code> removes it)\n"
+    "┠ <b>prefix</b> / <b>suffix</b> → text, <code>\\s</code> = space\n"
+    "┠ <b>remove</b> → <code>word1, word2</code>\n"
+    "┠ <b>replace</b> → <code>old|new, old2|new2</code>\n"
+    "┠ <b>caption</b> → text with HTML tags and variables\n"
+    "┠ <b>rename</b> → auto rename format\n"
+    "┠ <b>font</b> → default bold italic underline strike mono spoiler pre\n"
+    "┠ <b>mode</b> → media | document\n"
+    "┠ <b>split</b> → auto | 1gb | 500mb\n"
+    "┠ <b>equal</b> / <b>mediainfo</b> / <b>rmeta</b> → on | off\n"
+    "┠ <b>shots</b> → 0 to 10\n"
+    "┠ <b>meta</b> / <b>vmeta</b> / <b>ameta</b> / <b>smeta</b> → <code>key=value|key2=value2</code>\n"
+    "┠ <b>ytopts</b> → yt-dlp options\n"
+    "┠ <b>pdkey</b> → PixelDrain API key\n"
+    "┖ <b>reset</b> → reset everything\n\n"
+    "<b>Examples</b>\n"
+    "<code>/us -s font bold</code>\n"
+    "<code>/us -s prefix [GRP]\\s</code>\n"
+    "<code>/us -s meta title=Name|author=@me</code>\n"
+    "Send <code>-</code> as the value to clear a setting."
+)
+
+
+def key_usage(key):
+    """/us -s <key> without a value: show the usage instead of clearing anything."""
+    if key in ("thumb",):
+        return SET_USAGE
+    return f"❌ Give a value: <code>/us -s {_e(key)} value</code>\nSend <code>-</code> to clear it.\n\n" + SET_USAGE
+
+
 def set_direct(uid, key, value):
     """Apply ``/us -s key value``. Returns a user-facing HTML message (starts with ❌ on error)."""
     key = (key or "").lower()
     value = (value or "").strip()
-    clear = value in ("-", "none", "None", "")
+    clear = value in ("-", "none", "None")
+    if not value and key != "reset":
+        return key_usage(key)
     if key == "reset":
         reset(uid)
         return "✅ All settings were reset."

@@ -31,6 +31,54 @@ RETRIES = 5
 STATS = {"fast": 0, "fallback": 0}
 
 
+class SessionPool:
+    """Started upload connections are kept for a while and shared by all uploads (no start-up cost per file)."""
+
+    IDLE = 120
+
+    def __init__(self):
+        self.sessions, self.users, self.lock, self.timer = [], 0, None, None
+
+    async def acquire(self, client, session_cls, n):
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        async with self.lock:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            if len(self.sessions) < n:
+                dc_id = await client.storage.dc_id()
+                auth_key = await client.storage.auth_key()
+                test_mode = await client.storage.test_mode()
+                fresh = [session_cls(client, dc_id, auth_key, test_mode, is_media=True) for _ in range(n - len(self.sessions))]
+                results = await asyncio.gather(*(s.start() for s in fresh), return_exceptions=True)
+                ok = [s for s, r in zip(fresh, results) if not isinstance(r, BaseException)]
+                bad = [r for r in results if isinstance(r, BaseException)]
+                if bad:
+                    await asyncio.gather(*(s.stop() for s in ok), return_exceptions=True)
+                    raise bad[0]
+                self.sessions += ok
+            self.users += 1
+            return list(self.sessions)
+
+    async def release(self):
+        self.users = max(0, self.users - 1)
+        if self.users == 0 and self.sessions:
+            loop = asyncio.get_running_loop()
+            self.timer = loop.call_later(self.IDLE, lambda: asyncio.ensure_future(self._idle_stop()))
+
+    async def _idle_stop(self):
+        if self.users == 0:
+            await self.drop()
+
+    async def drop(self):
+        sessions, self.sessions = self.sessions, []
+        await asyncio.gather(*(s.stop() for s in sessions), return_exceptions=True)
+
+
+POOL = SessionPool()
+
+
 def install(client):
     """Patch ``client.save_file``. Returns True when the fast uploader is active."""
     if not C.FAST_UPLOAD:
@@ -43,11 +91,11 @@ def install(client):
         log.warning("Fast uploader not installed (%r) - using library uploader", e)
         return False
 
-    state = {"failures": 0}
+    state = {"off_until": 0.0}
 
     async def save_file(path, file_id=None, file_part=0, progress=None, progress_args=(), *args, **kwargs):
         eligible = (
-            state["failures"] < 3
+            time.monotonic() >= state["off_until"]
             and file_id is None
             and file_part == 0
             and not args
@@ -63,11 +111,13 @@ def install(client):
             async with semaphore:
                 result = await _upload(client, session_cls, str(path), progress, progress_args)
             STATS["fast"] += 1
+            state["off_until"] = 0.0
             return result
         except (StopTransmission, asyncio.CancelledError):
             raise
         except Exception as e:  # noqa: BLE001
-            state["failures"] += 1
+            state["off_until"] = time.monotonic() + 60  # pause the fast path for a minute, never forever
+            await POOL.drop()
             STATS["fallback"] += 1
             log.warning("Fast upload failed (%r) - using library uploader for this file", e)
             return await original(path, file_id, file_part, progress, progress_args)
@@ -89,12 +139,7 @@ async def _upload(client, session_cls, path, progress, progress_args):
     rnd = getattr(client, "rnd_id", None)
     file_id = rnd() if callable(rnd) else random.getrandbits(62)
 
-    dc_id = await client.storage.dc_id()
-    auth_key = await client.storage.auth_key()
-    test_mode = await client.storage.test_mode()
-
     n_sessions = max(1, min(C.UPLOAD_SESSIONS, total_parts))
-    pool = [session_cls(client, dc_id, auth_key, test_mode, is_media=True) for _ in range(n_sessions)]
     queue = asyncio.Queue(maxsize=n_sessions * C.UPLOAD_WORKERS * 2)
     st = {"done": 0, "error": None, "last": 0.0}
     abort = asyncio.Event()
@@ -144,14 +189,8 @@ async def _upload(client, session_cls, path, progress, progress_args):
                 await report()
 
     workers = []
-    started = []
+    pool = await POOL.acquire(client, session_cls, n_sessions)
     try:
-        results = await asyncio.gather(*(s.start() for s in pool), return_exceptions=True)
-        started = [s for s, r in zip(pool, results) if not isinstance(r, BaseException)]
-        failed = [r for r in results if isinstance(r, BaseException)]
-        if failed:
-            raise failed[0]
-
         workers = [loop.create_task(worker(s)) for s in pool for _ in range(C.UPLOAD_WORKERS)]
 
         with open(path, "rb") as fp:
@@ -170,7 +209,7 @@ async def _upload(client, session_cls, path, progress, progress_args):
             await queue.put(None)
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
-        await asyncio.gather(*(s.stop() for s in started), return_exceptions=True)
+        await POOL.release()
 
     if st["error"] is not None:
         raise st["error"]
