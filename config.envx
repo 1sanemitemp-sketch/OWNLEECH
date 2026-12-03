@@ -1,75 +1,92 @@
-# =====================================================================
-#  config.envx  -  SAMPLE FILE
-#  On your server:   cp config.envx config.env   then edit config.env
-#  Railway variables with the same name always override config.env.
-#  Do NOT push real secrets (BOT_TOKEN, API_HASH, STRING_SESSION) to a public GitHub repo.
-# =====================================================================
+# ╔══════════════════════════════════════════════════════════════════╗
+# ║                     OWNLEECH  -  CONFIG SAMPLE                   ║
+# ╠══════════════════════════════════════════════════════════════════╣
+# ║  Local / VPS :  copy this file to  config.env  and fill it in    ║
+# ║  Railway     :  add the same names as Variables (they win)       ║
+# ║  Everything below is optional except the REQUIRED block.         ║
+# ║  0 or empty = unlimited / off.  Never push real secrets to a     ║
+# ║  public GitHub repo (BOT_TOKEN, API_HASH, STRING_SESSION ...).   ║
+# ╚══════════════════════════════════════════════════════════════════╝
 
-# ---- Required ----
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  REQUIRED  ━━━━━━━━━━━━━━━━━━━━━━━━━
 API_ID=
 API_HASH=
 BOT_TOKEN=
 OWNER_ID=
 
-# ---- Premium string session (optional) ----
-# A Telegram Premium account's Pyrogram string session. With it the bot uploads files up to 4GB.
-# The premium account does NOT need to be admin of any channel. Just open the bot with that account once.
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  OPTIONAL  ━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# --- Premium account (uploads up to 4GB) ---------------------------
+# Pyrogram string session of a Telegram Premium account.
+# The account does NOT need to be admin anywhere - just press Start in the bot once.
 STRING_SESSION=
 
-# ---- Access ----
-# Comma separated user IDs / group IDs allowed to use the bot (owner is always allowed).
+# --- Database ------------------------------------------------------
+# MongoDB URL. Keeps settings, thumbnails, authorized users, limits and the bot login
+# without any volume. Empty = files in /data (Docker volume / Railway volume).
+# Example: mongodb+srv://user:pass@cluster0.xxxxx.mongodb.net/leechbot
+DATABASE_URL=
+
+# --- Access --------------------------------------------------------
+# User IDs / group IDs allowed to use the bot, comma separated. The owner is always allowed.
 # You can also use /a and /ua inside Telegram.
 AUTHORIZED_CHATS=
 
-# ---- Database (optional) ----
-# MongoDB URL. Saves settings, thumbnails, authorized users, limits and the bot login (no volume needed).
-# Example: mongodb+srv://user:pass@cluster0.xxxxx.mongodb.net/leechbot
-# Empty = data is kept in /data (Docker volume / Railway volume).
-DATABASE_URL=
-
-# ---- Log channels (optional, the bot must be admin there) ----
-# ALL_LOG_ID is used for every log that has no own id below.
-ALL_LOG_ID=
-# Every leech link + who started it
-LINKS_LOG_ID=
-# A copy of every leeched file
-LEECH_LOG_ID=
-# Reserved for mirror tasks (this bot only leeches)
-MIRROR_LOG_ID=
-
-# ---- /start message ----  (BUTTON FORMAT  =  Text:URL)
-ST_TEXT=Now, This bot will send all your files and links here. Start Using ...
-ST_BUTTON_1= OWNER:https://t.me/sanemi111
-ST_BUTTON_2= UPDATES:https://t.me/+RubcD9bIv8tlY2I1
-
-# ---- Commands ----
-# COMMAND_SUFFIX=1 gives /leech1 /l1 /usetting1 /us1 /status1 /stats1 ... (/start stays the same)
+# --- Commands ------------------------------------------------------
+# COMMAND_SUFFIX=1  ->  /leech1 /l1 /usetting1 /us1 /status1 /stats1 ...   (/start never changes)
 COMMAND_SUFFIX=
 
-# ---- Limits (0 = unlimited). Owner is never limited. Owner can change them live with /botsettings ----
-BOT_MAX_TASKS=8
-USER_MAX_TASKS=2
+# --- /start message ------------------------------------------------
+# Shown to users who are not authorized. Button format  =  Text:URL
+ST_TEXT=Now, This bot will send all your files and links here. Start Using ...
+ST_BUTTON_1=OWNER:https://t.me/sanemi111
+ST_BUTTON_2=UPDATES:https://t.me/+RubcD9bIv8tlY2I1
+
+# --- Log channels (the bot must be admin there) --------------------
+# ALL_LOG_ID is used for every log that has no id of its own below.
+ALL_LOG_ID=
+LINKS_LOG_ID=
+LEECH_LOG_ID=
+MIRROR_LOG_ID=
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  LIMITS  ━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 0 = unlimited (default). The owner is never limited.
+# The owner can change all of these live with /botsettings.
+BOT_MAX_TASKS=0
+USER_MAX_TASKS=0
+DAILY_TASK_LIMIT=0
 LEECH_LIMIT=0
 DIRECT_LIMIT=0
 YTDLP_LIMIT=0
-DAILY_TASK_LIMIT=0
 
-# ---- Upload speed ----
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  SPEED  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Multi-session fast uploader (falls back to the normal uploader if anything goes wrong).
 FAST_UPLOAD=1
 UPLOAD_SESSIONS=12
 UPLOAD_WORKERS=6
 # Files of one task uploaded at the same time. 1 keeps the order of episodes, 2-3 is faster for many files.
 UPLOAD_PARALLEL=1
 
-# ---- Thumbnails ----
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  THUMBNAIL  ━━━━━━━━━━━━━━━━━━━━━━━━
+# Longest side of the HD thumbnail / cover in pixels.
 THUMB_MAX=1280
+# Send the HD cover on videos (needs a wzgram version with video_cover support).
 USE_COVER=1
 
-# ---- Status message ----
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  STATUS  ━━━━━━━━━━━━━━━━━━━━━━━━━━━
 STATUS_INTERVAL=6
 TASKS_PER_PAGE=5
 
-# ---- Repo stats (/stats -> Repo Stats), optional ----
-BOT_VERSION=v1.5.0
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  UPDATES  ━━━━━━━━━━━━━━━━━━━━━━━━━━
+# /stats -> Repo Stats. Already set to your repo by default - only change it if you move the repo.
 UPSTREAM_REPO=https://github.com/1sanemitemp-sketch/OWNLEECH
 UPSTREAM_BRANCH=main
+# BOT_VERSION is read from version.py automatically. Leave it empty.
+BOT_VERSION=

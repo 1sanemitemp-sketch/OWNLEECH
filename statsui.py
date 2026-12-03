@@ -2,6 +2,7 @@
 import asyncio
 import os
 import platform
+import re
 import shutil
 import time
 from datetime import datetime, timezone
@@ -114,32 +115,65 @@ def limits_text(running_total=0):
     )
 
 
+async def _json(session, url):
+    async with session.get(url, timeout=_timeout(10), headers={"Accept": "application/vnd.github+json"}) as r:
+        if r.status != 200:
+            raise RuntimeError(f"HTTP {r.status}")
+        return await r.json()
+
+
+async def _latest_version(session, repo, branch):
+    """Newest version: GitHub release -> newest tag -> ``version.py`` of the repo (no API limits)."""
+    base = f"https://api.github.com/repos/{repo}"
+    try:
+        tag = (await _json(session, f"{base}/releases/latest")).get("tag_name")
+        if tag:
+            return tag
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        tags = await _json(session, f"{base}/tags")
+        if tags:
+            return tags[0]["name"]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        async with session.get(
+            f"https://raw.githubusercontent.com/{repo}/{branch}/version.py", timeout=_timeout(10)
+        ) as r:
+            if r.status == 200:
+                m = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", await r.text())
+                if m:
+                    return m.group(1)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 async def repo_stats(session):
     if time.time() - _REPO_CACHE["at"] < 300 and _REPO_CACHE["text"]:
         return _REPO_CACHE["text"]
     updated = changelog = latest = ""
     remarks = "Version information unavailable"
+    ok = False
     if C.UPSTREAM_REPO:
         base = f"https://api.github.com/repos/{C.UPSTREAM_REPO}"
         try:
-            async with session.get(
-                f"{base}/commits/{C.UPSTREAM_BRANCH}", timeout=_timeout(10)
-            ) as r:
-                data = await r.json()
+            data = await _json(session, f"{base}/commits/{C.UPSTREAM_BRANCH}")
             commit = data["commit"]
             when = datetime.fromisoformat(commit["committer"]["date"].replace("Z", "+00:00"))
             ago = (datetime.now(timezone.utc) - when).total_seconds()
             updated = f"{when.astimezone().strftime('%d/%m/%Y')} ( {_ago(ago)} )"
             changelog = commit["message"].splitlines()[0][:200]
+            ok = True
         except Exception:  # noqa: BLE001
             pass
-        try:
-            async with session.get(f"{base}/releases/latest", timeout=_timeout(10)) as r:
-                latest = (await r.json()).get("tag_name", "") or ""
-        except Exception:  # noqa: BLE001
-            pass
+        latest = await _latest_version(session, C.UPSTREAM_REPO, C.UPSTREAM_BRANCH)
         if latest:
+            ok = True
             remarks = "Bot is up to date" if latest == C.BOT_VERSION else "A newer version is available"
+        elif not updated:
+            remarks = f"Could not reach github.com/{C.UPSTREAM_REPO} (private repo or rate limit)"
     else:
         remarks = "Set UPSTREAM_REPO (owner/repo) to see repo info"
     text = (
@@ -150,7 +184,7 @@ async def repo_stats(session):
         f"└ <b>Last ChangeLog</b> : <code>{_esc(changelog or 'N/A')}</code>\n\n"
         f"{_title('REMARKS :')} <code>{_esc(remarks)}</code>"
     )
-    _REPO_CACHE.update(at=time.time(), text=text)
+    _REPO_CACHE.update(at=time.time() if ok else time.time() - 270, text=text)  # failed lookups retry after 30s
     return text
 
 

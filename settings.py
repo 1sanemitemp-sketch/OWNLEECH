@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -69,6 +70,10 @@ DEFAULT = {
     "equal": False,  # equal sized split parts
     "ytopts": "",  # yt-dlp options (JSON)
     "mediainfo": False,
+    "meta": "",  # global metadata  key=value|key=value
+    "ameta": "",  # audio stream metadata
+    "vmeta": "",  # video stream metadata
+    "smeta": "",  # subtitle stream metadata
 }
 INTERNAL = ("daily", "last_used")  # bookkeeping, never reset
 
@@ -259,6 +264,12 @@ def timeout_of(kind):
     return MENUS[kind].get("timeout", DEFAULT_TIMEOUT)
 
 
+META_ASK = (
+    "Send metadata as <code>key=value|key2=value2</code>\n"
+    "Example: <code>%s</code>\n\n"
+    "<b>Variables:</b> <code>{basename} {filename} {name} {year} {season} {episode} {resolution}</code>%s"
+)
+
 MENUS = {
     "thumb": {
         "title": "Thumbnail Settings", "label": "Custom Thumbnail", "set": "Set Thumbnail", "back": "leech",
@@ -305,6 +316,26 @@ MENUS = {
         "desc": "Rename every leeched file with a format built from the info found in the file name "
         "and in the file itself",
         "ask": f'☆ Send your Auto Rename format.\nGuide: <a href="{RENAME_GUIDE}">Click Here</a>',
+    },
+    "meta": {
+        "title": "Leech Metadata", "label": "Global Metadata", "set": "Set Metadata", "back": "meta", "timeout": 120,
+        "desc": "Metadata written into every leeched video / audio file (no re-encoding, only a fast remux)",
+        "ask": META_ASK % ("title={basename}|author=@MyChannel", ""),
+    },
+    "vmeta": {
+        "title": "Video Stream Metadata", "label": "Video Metadata", "set": "Set Video Metadata", "back": "meta",
+        "timeout": 120, "desc": "Metadata applied to every video stream",
+        "ask": META_ASK % ("title={basename}", ""),
+    },
+    "ameta": {
+        "title": "Audio Stream Metadata", "label": "Audio Metadata", "set": "Set Audio Metadata", "back": "meta",
+        "timeout": 120, "desc": "Metadata applied to every audio stream",
+        "ask": META_ASK % ("title=My Audio", ""),
+    },
+    "smeta": {
+        "title": "Subtitle Stream Metadata", "label": "Subtitle Metadata", "set": "Set Subtitle Metadata",
+        "back": "meta", "timeout": 120, "desc": "Metadata applied to every subtitle stream",
+        "ask": META_ASK % ("title=My Subs", ""),
     },
     "ytopts": {
         "title": "YT-DLP Options", "label": "YT-DLP Options", "set": "Set YT-DLP Options", "back": "uni",
@@ -389,6 +420,7 @@ def panel(uid, name, user=None):
         "font": _font,
         "split": _split,
         "confirm": _confirm,
+        "meta": _meta,
     }.get(name, _main)(uid, s, user)
 
 
@@ -410,7 +442,7 @@ def _main(uid, s, user):
         "   <code>/us -s font bold</code>\n"
         "   <code>/us -s prefix [GRP]\\s</code>\n"
         "• Keys : <code>thumb prefix suffix remove replace caption font rename mode split equal shots "
-        "mediainfo ytopts reset</code>"
+        "mediainfo ytopts meta reset</code>"
     )
     rows = [
         [B("Universal Settings", cb(uid, "go", "uni"), GREEN)],
@@ -483,6 +515,7 @@ def _leech(uid, s, user):
         f"├ <b>Leech Caption</b> : {_val(s['caption'])}\n"
         f"├ <b>Caption Font</b> : {FONTS[s['font']][0]}\n"
         f"├ <b>Leech Auto Rename</b> : {_val(s['rename'])}\n"
+        f"├ <b>Leech Metadata</b> : {_val(s['meta'])}\n"
         f"└ <b>Screenshots</b> : {shots if shots else 'Disabled'}"
     )
     rows = [
@@ -505,7 +538,38 @@ def _leech(uid, s, user):
             B("Leech Auto Rename", cb(uid, "go", "m_rename"), GREEN),
             B(f"Screenshot: {shots if shots else 'OFF'}", cb(uid, "cyc", "shots", "leech"), GREEN),
         ],
+        [B("Leech Metadata", cb(uid, "go", "meta"), GREEN)],
         _tail(uid, "main"),
+    ]
+    return text, rows
+
+
+META_KEYS = ("meta", "vmeta", "ameta", "smeta")
+
+
+def parse_meta(text):
+    """'title=Foo|author=Bar' -> {'title': 'Foo', 'author': 'Bar'} ({} when empty / invalid)."""
+    out = {}
+    for part in (text or "").split("|"):
+        key, sep, val = part.partition("=")
+        key = key.strip().lower()
+        if sep and re.fullmatch(r"[a-z0-9_]{1,30}", key) and val.strip():
+            out[key] = val.strip()
+    return out
+
+
+def _meta(uid, s, user):
+    text = (
+        f"<b><u>☰ Leech Metadata</u> : {_who(uid, user)}</b>\n\n"
+        f"┌ <b>Global Metadata</b> : {_val(s['meta'])}\n"
+        f"├ <b>Video Metadata</b> : {_val(s['vmeta'])}\n"
+        f"├ <b>Audio Metadata</b> : {_val(s['ameta'])}\n"
+        f"└ <b>Subtitle Metadata</b> : {_val(s['smeta'])}"
+    )
+    rows = [
+        [B("Metadata", cb(uid, "go", "m_meta"), GREEN), B("Video Metadata", cb(uid, "go", "m_vmeta"), GREEN)],
+        [B("Audio Metadata", cb(uid, "go", "m_ameta"), GREEN), B("Subtitle Metadata", cb(uid, "go", "m_smeta"), GREEN)],
+        _tail(uid, "leech"),
     ]
     return text, rows
 
@@ -551,7 +615,7 @@ def _split(uid, s, user):
 # ----------------------------------------------------------------- direct set: /us -s key value
 KEYS_HELP = (
     "thumb, prefix, suffix, remove, replace, caption, font, rename, mode, split, equal, shots, "
-    "mediainfo, ytopts, reset"
+    "mediainfo, ytopts, meta, vmeta, ameta, smeta, reset"
 )
 
 
@@ -571,6 +635,10 @@ def set_direct(uid, key, value):
                 (parse_remove if key == "remove" else parse_replace)(value)
             except ValueError as e:
                 return f"❌ {e}"
+        put(uid, key, "" if clear else value)
+    elif key in META_KEYS:
+        if not clear and not parse_meta(value):
+            return "❌ Use <code>key=value|key2=value2</code>, e.g. <code>title={basename}|author=@MyChannel</code>"
         put(uid, key, "" if clear else value)
     elif key == "ytopts":
         if not clear:

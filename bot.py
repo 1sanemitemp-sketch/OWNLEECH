@@ -613,6 +613,30 @@ def rename_one(t, f):
     return new
 
 
+def unique_path(d, name):
+    """d/name, or d/name (1).ext when it already exists."""
+    stem, ext = os.path.splitext(name)
+    path, i = os.path.join(d, name), 1
+    while os.path.exists(path):
+        path = os.path.join(d, f"{stem} ({i}){ext}")
+        i += 1
+    return path
+
+
+def spaces_only(files):
+    """Last safety net: no file leaves the bot with underscores in its name (spaces look like the original title)."""
+    out = []
+    for f in files:
+        d, n = os.path.split(f)
+        new = U.tidy_name(n)
+        if new != n:
+            dst = unique_path(d, new)
+            os.rename(f, dst)
+            f = dst
+        out.append(f)
+    return out
+
+
 async def smart_names(t, files, s):
     """Auto rename -> underscores to spaces -> remove / replace -> prefix / suffix (+ caption name)."""
     out = []
@@ -625,12 +649,10 @@ async def smart_names(t, files, s):
         core = U.clean_name(core, s)
         final = U.affix_name(core, s)
         if final != n:
-            dst = os.path.join(d, final)
-            if not os.path.exists(dst):
-                os.rename(f, dst)
-                f = dst
-            else:
-                final = n
+            dst = unique_path(d, final)
+            os.rename(f, dst)
+            f = dst
+            final = os.path.basename(dst)
         t.capnames[final] = U.caption_name(core, s)
         out.append(f)
     return out
@@ -644,6 +666,55 @@ def cap_name_of(t, name):
         if name.startswith(key):
             return val + html.escape(name[len(key):])
     return html.escape(name)
+
+
+def meta_vars(name):
+    info = R.parse_name(name)
+    stem = os.path.splitext(name)[0]
+    return {
+        "basename": stem, "filename": name, "name": info.get("name", ""), "year": info.get("year", ""),
+        "season": info.get("season", ""), "episode": info.get("start", ""),
+        "resolution": info.get("resolution", ""),
+    }
+
+
+def meta_args(text, name, spec=""):
+    """['-metadata', 'k=v', ...]  (spec = '' global, or ':s:v' / ':s:a' / ':s:s' for streams)."""
+    values = meta_vars(name)
+    args = []
+    for key, val in S.parse_meta(text).items():
+        val = re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), m.group(0))), val)
+        args += [f"-metadata{spec}", f"{key}={val}"]
+    return args
+
+
+async def apply_metadata(t, files, s):
+    """Leech Metadata: write the user's metadata with an ffmpeg stream copy (no re-encode). Never fails the task."""
+    if not any(s[k] for k in S.META_KEYS):
+        return files
+    for f in files:
+        if t.cancel:
+            raise Cancelled
+        if U.media_kind(f) not in ("video", "audio"):
+            continue
+        name = os.path.basename(f)
+        args = (
+            meta_args(s["meta"], name) + meta_args(s["vmeta"], name, ":s:v")
+            + meta_args(s["ameta"], name, ":s:a") + meta_args(s["smeta"], name, ":s:s")
+        )
+        if not args:
+            continue
+        t.status, t.name = "Metadata", name
+        base, ext = os.path.splitext(f)
+        tmp = f"{base}.meta{ext}"
+        rc, _, err = await run("ffmpeg", "-y", "-i", f, "-map", "0", "-c", "copy", *args, tmp)
+        if rc == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+            os.replace(tmp, f)
+        else:
+            log.warning("metadata failed for %s: %s", name, err[-200:])
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return files
 
 
 def glob_escape(p):
@@ -819,7 +890,8 @@ def md5_of(path):
 
 
 VIDEO_PARAMS = set(inspect.signature(app.send_video).parameters)
-COVER_OK = C.USE_COVER and "cover" in VIDEO_PARAMS
+COVER_PARAM = next((p for p in ("video_cover", "cover") if p in VIDEO_PARAMS), None)  # wzgram: video_cover
+COVER_OK = C.USE_COVER and COVER_PARAM is not None
 
 
 async def send_file(t, f, s, thumb, prog):
@@ -851,7 +923,7 @@ async def send_file(t, f, s, thumb, prog):
     if USER and size > C.SPLIT_SIZE:  # bigger than a bot can upload -> Premium account, then the bot copies it
         sent = await send_via_user(t, f, kind, s, caption, kw.get("reply_markup"), th, cv, info, name, prog)
     elif not s["as_doc"] and is_video:
-        extra_kw = {"cover": cv} if (COVER_OK and cv) else {}
+        extra_kw = {COVER_PARAM: cv} if (COVER_OK and cv) else {}
         sent = await app.send_video(
             video=f, duration=dur, width=w, height=h, thumb=th, supports_streaming=True,
             **extra_kw, **with_name(app.send_video, name), **kw,
@@ -894,7 +966,7 @@ async def send_via_user(t, f, kind, s, caption, markup, th, cv, info, name, prog
     staged_by_user = None
     try:
         if not s["as_doc"] and kind == "video":
-            extra_kw = {"cover": cv} if (COVER_OK and cv) else {}
+            extra_kw = {COVER_PARAM: cv} if (COVER_OK and cv) else {}
             staged_by_user = await USER.send_video(
                 video=f, duration=dur, width=w, height=h, thumb=th, supports_streaming=True,
                 **extra_kw, **with_name(USER.send_video, name), **common,
@@ -1072,6 +1144,8 @@ async def run_task(t):
             files = [rename_one(t, files[0])]
         if not t.new_name:
             files = await smart_names(t, files, s)
+        files = spaces_only(files)
+        files = await apply_metadata(t, files, s)
         limit = S.split_limit(s)
         final = []
         for f in files:
@@ -1139,32 +1213,42 @@ def _c(name, short=None):
     return f"/{name}{SUF}" + (f" or /{short}{SUF}" if short else "")
 
 
-HELP = (
-    "<b>📥 Leech Bot — Commands</b>\n"
-    "<i>Every command has a short form.</i>\n\n"
-    f"┌ {_c('leech', 'l')} — leech a link to Telegram\n"
-    f"├ {_c('usetting', 'us')} — your personal settings\n"
-    f"├ {_c('status', 's')} — live status of running tasks\n"
-    f"├ {_c('cancel', 'c')} — cancel a task (<code>/c{SUF}_ID</code> works too)\n"
-    f"├ {_c('cancelall', 'ca')} — cancel all your tasks\n"
-    f"├ {_c('stats', 'st')} — bot &amp; server stats\n"
-    f"├ /ping{SUF} — check response time\n"
-    f"└ {_c('help', 'h')} — this message\n\n"
-    "<b>Owner only</b>\n"
-    f"┌ {_c('botsettings', 'bs')} — bot limits (user tasks, bot tasks, leech limit ...)\n"
-    f"├ {_c('authorize', 'a')} — authorize a user / group\n"
-    f"└ {_c('unauthorize', 'ua')} — remove authorization\n\n"
+HELP_LEECH_ARGS = (
     "<b>Leech arguments</b>\n"
     "┌ <code>-z</code> zip the files\n"
     "├ <code>-e</code> extract archives\n"
     "├ <code>-n</code> new file name\n"
-    "└ <code>-t</code> thumbnail link\n\n"
+    "└ <code>-t</code> thumbnail link (this leech only)\n\n"
     "<b>Examples</b>\n"
     f"<code>/l{SUF} https://site.com/movie.mkv</code>\n"
-    f"<code>/l{SUF} https://site.com/movie.mkv -n My Movie.mkv -t https://site.com/t.jpg</code>\n"
-    f"<code>/l{SUF} https://site.com/a.zip -e</code>\n\n"
-    "<i>Leech inside a group and the files always arrive in your bot PM.</i>"
+    f"<code>/l{SUF} https://site.com/movie.mkv -n My Movie.mkv -t https://site.com/t.jpg</code>"
 )
+
+
+def help_text(owner=False):
+    """WZML-X style: a short NOTE and one line per command."""
+    lines = [
+        "<b>NOTE:</b> Try each command without any argument to see more details.\n",
+        f"{_c('leech', 'l')}: Start leeching to Telegram.",
+        f"{_c('usetting', 'us')}: User settings.",
+        f"{_c('status', 's')}: Shows a status of all the downloads.",
+        f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
+        f"{_c('cancelall', 'ca')}: Cancel all your tasks.",
+        f"{_c('stats', 'st')}: Show stats of the machine where the bot is hosted in.",
+        f"/ping{SUF}: Check how long it takes to Ping the Bot.",
+        f"{_c('help', 'h')}: Get this message.",
+    ]
+    if owner:
+        lines += [
+            "",
+            "<b>Owner only</b>",
+            f"{_c('botsettings', 'bs')}: Bot settings (task limits, size limits ...).",
+            f"{_c('authorize', 'a')} [id]: Authorize a chat or a user.",
+            f"{_c('unauthorize', 'ua')} [id]: Unauthorize a chat or a user.",
+        ]
+    return "\n".join(lines)
+
+
 USER_COMMANDS = [
     ("leech", "Leech a link to Telegram • short: /l"),
     ("usetting", "Open your settings • short: /us"),
@@ -1214,16 +1298,26 @@ def start_rows():
     return [row] if row else None
 
 
+START_AUTH = (
+    "This bot can leech from direct links and yt-dlp sites to Telegram.\n"
+    "Type /{cmd} to get a list of available commands"
+)
+
+
 @app.on_message(filters.command("start"))
 async def start_cmd(_, m):
-    """The only command everybody can use."""
-    await reply(m, C.ST_TEXT, start_rows())
+    """The only command everybody can use. Authorized users get the command hint, others the PM notice."""
+    if authorized(m):
+        text = START_AUTH.format(cmd=f"help{SUF}")
+    else:
+        text = C.ST_TEXT
+    await reply(m, text, start_rows())
 
 
 @app.on_message(filters.command(cmds("help", "h")))
 async def help_cmd(_, m):
     if authorized(m):
-        await reply(m, HELP)
+        await reply(m, help_text(bool(m.from_user and m.from_user.id == C.OWNER_ID)))
 
 
 @app.on_message(filters.command(cmds("ping")))
@@ -1376,7 +1470,7 @@ async def leech_cmd(_, m):
         tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
     link, z, e, name, thumb = parse(tokens)
     if not link:
-        return await reply(m, HELP)
+        return await reply(m, HELP_LEECH_ARGS)
     if link.startswith("magnet:") or link.lower().split("?")[0].endswith(".torrent"):
         return await reply(m, "❌ Torrent / magnet links are not supported.")
 
@@ -1530,27 +1624,18 @@ def target_id(m):
     return None
 
 
-AUTH_USAGE = (
-    "<b>Usage</b>\n"
-    "<code>/a ID</code> — authorize a user or group ID\n"
-    "Reply to a user's message with <code>/a</code> — authorize that user\n"
-    "Send <code>/a</code> inside a group — authorize the group\n"
-    "<code>/ua</code> works the same way to remove access"
-)
-
-
 @app.on_message(filters.command(cmds("authorize", "a")))
 async def auth_cmd(_, m):
     if not m.from_user or m.from_user.id != C.OWNER_ID:
         return
     tid = target_id(m)
     if tid is None:
-        return await reply(m, AUTH_USAGE)
+        return await reply(m, "Give ID or Reply To message of whom you want to Authorize.")
     if tid in AUTH or tid in C.AUTHORIZED_CHATS or tid == C.OWNER_ID:
-        return await reply(m, f"✅ <code>{tid}</code> is already authorized.")
+        return await reply(m, "Already Authorized!")
     AUTH.add(tid)
     save_auth()
-    await reply(m, f"✅ <code>{tid}</code> authorized.")
+    await reply(m, "Authorized")
 
 
 @app.on_message(filters.command(cmds("unauthorize", "ua")))
@@ -1559,16 +1644,14 @@ async def unauth_cmd(_, m):
         return
     tid = target_id(m)
     if tid is None:
-        return await reply(m, AUTH_USAGE)
-    if tid == C.OWNER_ID:
-        return await reply(m, "❌ The owner cannot be unauthorized.")
+        return await reply(m, "Give ID or Reply To message of whom you want to Unauthorize.")
     if tid in AUTH:
         AUTH.discard(tid)
         save_auth()
-        return await reply(m, f"🚫 <code>{tid}</code> unauthorized.")
+        return await reply(m, "Unauthorized")
     if tid in C.AUTHORIZED_CHATS:
-        return await reply(m, "⚠️ This ID comes from the AUTHORIZED_CHATS variable - remove it there.")
-    await reply(m, f"<code>{tid}</code> was not authorized.")
+        return await reply(m, "This ID comes from the AUTHORIZED_CHATS variable - remove it there.")
+    await reply(m, "Already Unauthorized!")
 
 
 # ------------------------------------------------------------------ handlers: /us settings

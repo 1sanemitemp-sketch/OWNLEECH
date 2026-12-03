@@ -8,6 +8,8 @@ Values come from (highest priority first):
 import os
 from pathlib import Path
 
+from version import __version__
+
 
 def _load_env_file():
     for name in ("config.env",):
@@ -99,8 +101,8 @@ ST_BUTTON_2 = _str("ST_BUTTON_2", "UPDATES:https://t.me/+RubcD9bIv8tlY2I1")
 # --- Tasks ----------------------------------------------------------------
 # Limits below can be changed live by the owner with /botsettings. 0 = unlimited.
 # The owner is never limited.
-BOT_MAX_TASKS = _int("BOT_MAX_TASKS", _int("MAX_CONCURRENT", 8))
-USER_MAX_TASKS = _int("USER_MAX_TASKS", 2)
+BOT_MAX_TASKS = _int("BOT_MAX_TASKS", _int("MAX_CONCURRENT", 0))  # 0 = unlimited
+USER_MAX_TASKS = _int("USER_MAX_TASKS", 0)  # 0 = unlimited
 LEECH_LIMIT = _float("LEECH_LIMIT", 0)  # GB per task
 DIRECT_LIMIT = _float("DIRECT_LIMIT", 0)  # GB, direct links (aria2)
 YTDLP_LIMIT = _float("YTDLP_LIMIT", 0)  # GB, yt-dlp links
@@ -130,9 +132,9 @@ UPLOAD_SESSIONS = max(1, min(_int("UPLOAD_SESSIONS", 12), 20))  # parallel MTPro
 UPLOAD_WORKERS = max(1, min(_int("UPLOAD_WORKERS", 6), 8))  # in-flight requests per connection
 
 # --- Repo stats (/stats -> Repo Stats) -------------------------------------
-BOT_VERSION = _str("BOT_VERSION", "v1.5.0")
+BOT_VERSION = _str("BOT_VERSION", __version__)
 UPSTREAM_REPO = (
-    _str("UPSTREAM_REPO", "")  # "owner/repo" or the full GitHub URL
+    _str("UPSTREAM_REPO", "1sanemitemp-sketch/OWNLEECH")  # "owner/repo" or the full GitHub URL
     .replace("https://github.com/", "").replace("http://github.com/", "").removesuffix("/").removesuffix(".git")
 )
 UPSTREAM_BRANCH = _str("UPSTREAM_BRANCH", "main")

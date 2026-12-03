@@ -75,3 +75,11 @@ docker compose up -d --build && docker compose logs -f
 ```
 Settings and thumbnails are kept in the Docker volume `data`. Update later:
 `git pull && docker compose up -d --build`. After editing `config.env` run the same `up -d --build`.
+
+## v1.6.0 notes
+- **HD cover**: videos always get an HD cover (`video_cover`, the wzgram name). Priority: `-t link` > your saved thumbnail > a frame from the video.
+- **Names**: underscores are always turned into spaces before upload (also for `-n` names).
+- **Leech Metadata** in `/us` -> Leech Settings: `key=value|key=value` with variables `{basename} {filename} {name} {year} {season} {episode} {resolution}` plus Video / Audio / Subtitle stream metadata. Done with a fast ffmpeg remux (no re-encoding).
+- **Limits**: every limit is unlimited by default (`0`). Change them live with `/bs`.
+- **Repo Stats**: `UPSTREAM_REPO` defaults to your repo and the latest version is read from `version.py` on GitHub, so `/stats` shows the update status without any setup. Bump `version.py` when you release.
+- `/start` and `/help` differ like WZML-X; `/a` and `/ua` answer with a short message.
