@@ -7,6 +7,7 @@ caption fonts, group leech with delivery to the user's PM, auto command menu.
 import asyncio
 import html
 import inspect
+import io
 import json
 import hashlib
 import logging
@@ -17,6 +18,7 @@ import secrets
 import shutil
 import sys
 import time
+import urllib.parse
 from glob import glob
 
 import aiohttp
@@ -206,7 +208,7 @@ def over_limit(t, total, key):
 
 
 class Task:
-    def __init__(self, m, link, z, e, name, thumb_link, dests):
+    def __init__(self, m, link, z, e, name, thumb_link, dests, mode="leech"):
         user = m.from_user
         self.id = secrets.token_hex(4)
         self.uid = user.id
@@ -225,6 +227,7 @@ class Task:
         self.thumb_link = thumb_link
         self.thumb = None
         self.dests = dests
+        self.mode = mode  # leech | pd (PixelDrain uphoster)
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
         self.status = "Download"
         self.capnames = {}
@@ -260,7 +263,7 @@ def render(t):
         f"┠ <b>Time</b> → {U.htime(elapsed)} of {U.htime(elapsed + eta)} ( {U.htime(eta)} )\n"
         f"┠ <b>Engine</b> → {LIB_LABEL}\n"
         f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #Leech\n"
+        f"┠ <b>Out Mode</b> → #{'Uphoster' if t.mode == 'pd' else 'Leech'}\n"
         f"┖ <b>Stop</b> → /c{SUF}_{t.id}"
     )
 
@@ -690,7 +693,7 @@ def meta_args(text, name, spec=""):
 
 async def apply_metadata(t, files, s):
     """Leech Metadata: write the user's metadata with an ffmpeg stream copy (no re-encode). Never fails the task."""
-    if not any(s[k] for k in S.META_KEYS):
+    if not (s["rmeta"] or any(s[k] for k in S.META_KEYS)):
         return files
     for f in files:
         if t.cancel:
@@ -698,10 +701,17 @@ async def apply_metadata(t, files, s):
         if U.media_kind(f) not in ("video", "audio"):
             continue
         name = os.path.basename(f)
-        args = (
-            meta_args(s["meta"], name) + meta_args(s["vmeta"], name, ":s:v")
-            + meta_args(s["ameta"], name, ":s:a") + meta_args(s["smeta"], name, ":s:s")
-        )
+        if s["rmeta"]:  # strip every tag (stream languages stay, they are not metadata titles)
+            args = [
+                "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact",
+                "-flags:a", "+bitexact", "-metadata:s:v", "title=", "-metadata:s:a", "title=",
+                "-metadata:s:s", "title=",
+            ]
+        else:
+            args = (
+                meta_args(s["meta"], name) + meta_args(s["vmeta"], name, ":s:v")
+                + meta_args(s["ameta"], name, ":s:a") + meta_args(s["smeta"], name, ":s:s")
+            )
         if not args:
             continue
         t.status, t.name = "Metadata", name
@@ -879,6 +889,112 @@ async def log_copy(kind, sent):
         await app.copy_message(chat, sent.chat.id, sent.id)
     except Exception as e:  # noqa: BLE001
         log.warning("log channel %s (%s) copy failed: %r - is the bot an admin there?", kind, chat, e)
+
+
+class PdAuthError(RuntimeError):
+    pass
+
+
+class ProgressFile(io.BufferedReader):
+    """File reader that reports every chunk it hands to the HTTP client."""
+
+    def __init__(self, path, callback):
+        super().__init__(io.FileIO(path, "rb"), buffer_size=1024 * 1024)
+        self._callback = callback
+
+    def read(self, size=-1):
+        data = super().read(size)
+        if data:
+            self._callback(len(data))
+        return data
+
+
+async def pd_upload(t, files):
+    """Upload files to PixelDrain with the user's API key. Returns [(name, id)] and a list id (or None)."""
+    key = S.pd_key(t.uid)
+    sizes = [os.path.getsize(f) for f in files]
+    t.total, t.done, t.speed, t._c = sum(sizes), 0, 0, 0
+    t._t = time.time()
+    t.engine = t.engine if t.engine != "-" else "Direct"
+    results = []
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=30)
+    async with aiohttp.ClientSession(auth=aiohttp.BasicAuth("", key), timeout=timeout) as ses:
+        for i, f in enumerate(files):
+            name = os.path.basename(f)
+            t.name = name
+            t.status = f"Upload ({i + 1}/{len(files)})" if len(files) > 1 else "Upload"
+            base = t.done
+            last = None
+            for attempt in range(3):
+                t.done = base
+
+                def progress(n):
+                    if t.cancel:
+                        raise Cancelled
+                    t.done += n
+                    tick(t, t.done)
+
+                try:
+                    with ProgressFile(f, progress) as fh:
+                        async with ses.put(
+                            "https://pixeldrain.com/api/file/" + urllib.parse.quote(name, safe=""), data=fh
+                        ) as r:
+                            body = await r.json(content_type=None)
+                            if r.status in (401, 403):
+                                raise PdAuthError("PixelDrain rejected the API key - check it in /us")
+                            if r.status in (200, 201) and body.get("id"):
+                                results.append((name, body["id"]))
+                                break
+                            last = RuntimeError(f"PixelDrain: {body.get('message') or body.get('value') or r.status}")
+                except (Cancelled, PdAuthError):
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    if t.cancel:
+                        raise Cancelled from e
+                    last = e
+                await asyncio.sleep(3 * (attempt + 1))
+            else:
+                raise RuntimeError(f"PixelDrain upload failed: {last}")
+            if len(results) <= i:
+                raise RuntimeError(str(last))
+            t.done = base + sizes[i]
+        list_id = None
+        if len(results) > 1:
+            try:
+                async with ses.post(
+                    "https://pixeldrain.com/api/list",
+                    json={
+                        "title": (t.final_name or t.name)[:100], "anonymous": False,
+                        "files": [{"id": fid, "description": n} for n, fid in results],
+                    },
+                ) as r:
+                    data = await r.json(content_type=None)
+                    list_id = data.get("id") if r.status in (200, 201) else None
+            except Exception as e:  # noqa: BLE001 - the single file links still work
+                log.warning("pixeldrain list failed: %r", e)
+    return results, list_id
+
+
+async def finish_pd(t, files, results, list_id):
+    total = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    links = [f"https://pixeldrain.com/u/{fid}" for _, fid in results]
+    main = f"https://pixeldrain.com/l/{list_id}" if list_id else links[0]
+    lines = "\n".join(
+        f'{i}. <a href="{url}">{html.escape(U.shorten(n, 50))}</a>'
+        for i, ((n, _), url) in enumerate(zip(results[:10], links), 1)
+    )
+    text = (
+        "✅ <b>Uphoster Completed</b>\n\n"
+        f"<code>{html.escape(U.shorten(t.final_name or t.name, 80))}</code>\n\n"
+        f"┌ <b>Size</b> : {U.hsize(total)}\n"
+        f"├ <b>Files</b> : {len(files)}\n"
+        f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
+        "├ <b>Service</b> : PixelDrain\n"
+        f"└ <b>By</b> : {t.mention}\n\n"
+        f"<b>Files :</b>\n{lines}"
+    )
+    await notify(t, text, [[B("☁️ PixelDrain Link", url=main, style=GREEN)]])
+    spawn(log_send("mirror", f"➲  <b><u>Uphoster Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {main}"))
 
 
 def md5_of(path):
@@ -1146,6 +1262,10 @@ async def run_task(t):
             files = await smart_names(t, files, s)
         files = spaces_only(files)
         files = await apply_metadata(t, files, s)
+        if t.mode == "pd":  # PixelDrain has no 2 GB limit: no splitting, no Telegram upload
+            t.final_name = os.path.basename(files[0]) if len(files) == 1 else t.name
+            results, list_id = await pd_upload(t, files)
+            return await finish_pd(t, files, results, list_id)
         limit = S.split_limit(s)
         final = []
         for f in files:
@@ -1213,23 +1333,12 @@ def _c(name, short=None):
     return f"/{name}{SUF}" + (f" or /{short}{SUF}" if short else "")
 
 
-HELP_LEECH_ARGS = (
-    "<b>Leech arguments</b>\n"
-    "┌ <code>-z</code> zip the files\n"
-    "├ <code>-e</code> extract archives\n"
-    "├ <code>-n</code> new file name\n"
-    "└ <code>-t</code> thumbnail link (this leech only)\n\n"
-    "<b>Examples</b>\n"
-    f"<code>/l{SUF} https://site.com/movie.mkv</code>\n"
-    f"<code>/l{SUF} https://site.com/movie.mkv -n My Movie.mkv -t https://site.com/t.jpg</code>"
-)
-
-
 def help_text(owner=False):
     """WZML-X style: a short NOTE and one line per command."""
     lines = [
         "<b>NOTE:</b> Try each command without any argument to see more details.\n",
         f"{_c('leech', 'l')}: Start leeching to Telegram.",
+        f"{_c('uphoster', 'up')}: Upload a link to PixelDrain.",
         f"{_c('usetting', 'us')}: User settings.",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
@@ -1251,6 +1360,7 @@ def help_text(owner=False):
 
 USER_COMMANDS = [
     ("leech", "Leech a link to Telegram • short: /l"),
+    ("uphoster", "Upload a link to PixelDrain • short: /up"),
     ("usetting", "Open your settings • short: /us"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
@@ -1441,12 +1551,11 @@ async def bs_cb(_, q):
 async def notify_pm(m, link):
     """Send a short PM. Doubles as the check that the user has started the bot."""
     try:
-        title = html.escape(m.chat.title or "the group")
         await send(
             app,
             m.from_user.id,
-            f"📥 <b>Task started</b> in <b>{title}</b>\n<code>{html.escape(U.shorten(link, 80))}</code>\n\n"
-            "Your files will be delivered here when the task is done.",
+            "➲ <b><u>Task Started :</u></b>\n┃\n"
+            f"┖ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>",
         )
         return True
     except Exception as e:  # noqa: BLE001 - user never started the bot / blocked it
@@ -1459,22 +1568,88 @@ def pick_dests(m, s):
     return [m.chat.id] if is_private(m) else [m.from_user.id]
 
 
-@app.on_message(filters.command(cmds("leech", "l")))
-async def leech_cmd(_, m):
+# ---- WZML-X style usage: main text + one button per argument
+USAGE_MAIN = (
+    "<b>Send link along with command line or </b>\n\n"
+    "/cmd link\n\n"
+    "<b>By replying to link</b>:\n\n"
+    "/cmd -n new name -e\n\n"
+    "<b>NOTE:</b>\n"
+    "1. Direct links and yt-dlp supported sites work. Torrents / magnets are not supported.\n"
+    "2. In a group the files always arrive in your bot PM."
+)
+USAGE = {
+    "New-Name": "<b>New Name</b>: -n\n\n/cmd link -n new name\nNote: Works for one file. Underscores become spaces.",
+    "Extract/Zip": (
+        "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e (extract archives)\n/cmd link -z (zip the files)\n"
+        "/cmd link -e -z (extract and zip)\nNote: When both are added it will extract first and then zip."
+    ),
+    "Thumb": (
+        "<b>Thumbnail for current task</b>: -t\n\n/cmd link -t image-url\n"
+        "Supports any direct image URL (jpg, png, webp ...). It is used for this task only and is never saved."
+    ),
+}
+
+
+def usage_text(cmd):
+    return USAGE_MAIN.replace("/cmd", cmd)
+
+
+def usage_rows(cmd_key):
+    rows, row = [], []
+    for name in USAGE:
+        row.append(B(name, f"hp|{cmd_key}|{name}", GREEN))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([B("Close", "hp|x|close", RED)])
+    return rows
+
+
+@app.on_callback_query(filters.regex(r"^hp\|"))
+async def usage_cb(_, q):
+    _, key, name = q.data.split("|", 2)
+    if name == "close":
+        try:
+            await q.message.delete()
+        except Exception:  # noqa: BLE001
+            pass
+        return await q.answer()
+    cmd = f"/{'uphoster' if key == 'pd' else 'leech'}{SUF}"
+    if name == "back":
+        await edit(q.message, usage_text(cmd), usage_rows(key))
+    elif name in USAGE:
+        await edit(
+            q.message, USAGE[name].replace("/cmd", cmd),
+            [[B("Back", f"hp|{key}|back", RED), B("Close", "hp|x|close", RED)]],
+        )
+    await q.answer()
+
+
+async def launch(m, mode="leech", tokens=None):
+    """Shared start of /leech and /uphoster."""
     if not authorized(m):
         return
     if not m.from_user:
         return await reply(m, "❌ Anonymous admins cannot use this command.")
-    tokens = (m.text or "").split()[1:]
-    if m.reply_to_message and (m.reply_to_message.text or m.reply_to_message.caption):
-        tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
+    if tokens is None:
+        tokens = (m.text or "").split()[1:]
+        if m.reply_to_message and (m.reply_to_message.text or m.reply_to_message.caption):
+            tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
     link, z, e, name, thumb = parse(tokens)
+    key = "pd" if mode == "pd" else "leech"
     if not link:
-        return await reply(m, HELP_LEECH_ARGS)
+        return await reply(m, usage_text(f"/{'uphoster' if mode == 'pd' else 'leech'}{SUF}"), usage_rows(key))
     if link.startswith("magnet:") or link.lower().split("?")[0].endswith(".torrent"):
         return await reply(m, "❌ Torrent / magnet links are not supported.")
 
     uid = m.from_user.id
+    if mode == "pd" and not S.pd_key(uid):
+        return await reply(
+            m, "❌ No PixelDrain API key.\nSet it in /us → Mirror Settings → PixelDrain Tools → PixelDrain Key."
+        )
     if uid != C.OWNER_ID:  # the owner has no limits at all
         daily, per_user, per_bot = limits.get("daily"), limits.get("user_tasks"), limits.get("bot_tasks")
         if daily and S.daily_used(uid) >= daily:
@@ -1486,7 +1661,7 @@ async def leech_cmd(_, m):
 
     s = S.get(uid)
     dests = pick_dests(m, s)
-    if not is_private(m) and m.from_user.id in dests and not await notify_pm(m, link):
+    if mode == "leech" and not is_private(m) and uid in dests and not await notify_pm(m, link):
         rows = [[B("▶️ Start Bot", url=f"https://t.me/{BOT_USERNAME}?start=leech", style=GREEN)]]
         return await reply(
             m,
@@ -1495,19 +1670,34 @@ async def leech_cmd(_, m):
         )
 
     S.bump_daily(uid)
-    t = Task(m, link, z, e, name, thumb, dests)
+    t = Task(m, link, z, e, name, thumb, dests, mode)
     TASKS[t.id] = t
+    started = "Uphoster" if mode == "pd" else "Leech"
+    try:
+        msg_link = f"<a href='{html.escape(m.link, quote=True)}'>Click Here</a>"
+    except Exception:  # noqa: BLE001
+        msg_link = "N/A"
     spawn(
         log_send(
-            "links",
-            f"🔗 <b>New leech</b>\n┌ <b>User</b> : {m.from_user.mention} (<code>{uid}</code>)\n"
-            f"├ <b>Chat</b> : <code>{m.chat.id}</code>\n"
-            f"├ <b>Task</b> : <code>{t.id}</code>\n"
-            f"└ <b>Link</b> : <code>{html.escape(U.shorten(link, 300))}</code>",
+            "mirror" if mode == "pd" else "links",
+            f"➲  <b><u>{started} Started:</u></b>\n ┃\n"
+            f" ┠ <b>User :</b> {m.from_user.mention} ( #ID{uid} )\n"
+            f" ┠ <b>Message Link :</b> {msg_link}\n"
+            f" ┗ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>",
         )
     )
     spawn(run_task(t))
     await ensure_status(m.chat.id, m)
+
+
+@app.on_message(filters.command(cmds("leech", "l")))
+async def leech_cmd(_, m):
+    await launch(m, "leech")
+
+
+@app.on_message(filters.command(cmds("uphoster", "up")))
+async def uphoster_cmd(_, m):
+    await launch(m, "pd")
 
 
 # ------------------------------------------------------------------ handlers: status & cancel

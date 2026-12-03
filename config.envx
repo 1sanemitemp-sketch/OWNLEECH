@@ -52,6 +52,11 @@ LEECH_LOG_ID=
 MIRROR_LOG_ID=
 
 
+# --- Uphoster (/uphoster or /up) -----------------------------------
+# Default PixelDrain API key for everybody. Users can set their own in /us -> Mirror Settings.
+PIXELDRAIN_KEY=
+
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━  LIMITS  ━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 0 = unlimited (default). The owner is never limited.
 # The owner can change all of these live with /botsettings.

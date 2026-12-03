@@ -115,6 +115,10 @@ SPLIT_SIZE = _int("SPLIT_SIZE", 2097152000)
 PREMIUM_SPLIT = 4000 * 1024 * 1024  # used automatically when STRING_SESSION is a Premium account
 ARIA_SECRET = os.environ.get("ARIA_SECRET", "leechsecret")
 
+# --- Uphoster (PixelDrain) -----------------------------------------------
+# Default PixelDrain API key for everybody. Users can set their own in /us -> Mirror Settings.
+PIXELDRAIN_KEY = _str("PIXELDRAIN_KEY")
+
 # --- Thumbnails ------------------------------------------------------------
 # Longest side of the HD thumbnail in pixels (it is also kept under 200 KB).
 THUMB_MAX = max(160, min(_int("THUMB_MAX", 1280), 2000))

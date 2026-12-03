@@ -74,6 +74,8 @@ DEFAULT = {
     "ameta": "",  # audio stream metadata
     "vmeta": "",  # video stream metadata
     "smeta": "",  # subtitle stream metadata
+    "rmeta": False,  # remove ALL metadata
+    "pdkey": "",  # PixelDrain API key
 }
 INTERNAL = ("daily", "last_used")  # bookkeeping, never reset
 
@@ -180,6 +182,18 @@ def delete_rclone(uid):
     db.file_del("rclone", uid)
 
 
+def pd_key(uid):
+    """PixelDrain API key: the user's own, else the owner's PIXELDRAIN_KEY variable."""
+    return (get(uid)["pdkey"] or C.PIXELDRAIN_KEY or "").strip()
+
+
+def _mask(key):
+    key = (key or "").strip()
+    if not key:
+        return "None"
+    return key[:4] + "•" * 8 if len(key) > 4 else "•" * len(key)
+
+
 def split_limit(s):
     return min(s["split"] or MAX_UPLOAD, MAX_UPLOAD)
 
@@ -226,11 +240,13 @@ def _e(x):
     return html.escape(str(x))
 
 
-def _val(x, limit=40):
+def _val(x, limit=40, secret=False):
     x = str(x or "").strip()
     if not x:
         return "<i>Not Exists</i>"
     x = x.replace("\n", " ")
+    if secret:
+        return f"<code>{_mask(x)}</code>"
     return f"<code>{_e(x if len(x) <= limit else x[: limit - 1] + '…')}</code>"
 
 
@@ -266,7 +282,8 @@ def timeout_of(kind):
 
 META_ASK = (
     "Send metadata as <code>key=value|key2=value2</code>\n"
-    "Example: <code>%s</code>\n\n"
+    "Example: <code>%s</code>\n"
+    "A key with no value (<code>title=</code>) clears that tag.\n\n"
     "<b>Variables:</b> <code>{basename} {filename} {name} {year} {season} {episode} {resolution}</code>%s"
 )
 
@@ -342,6 +359,11 @@ MENUS = {
         "desc": "Extra yt-dlp options (JSON) used when the link is downloaded with yt-dlp",
         "ask": 'Send the options as JSON.\n<code>{"format": "bv*[height&lt;=1080]+ba/b"}</code>',
     },
+    "pdkey": {
+        "title": "PixelDrain Settings", "label": "PixelDrain Key", "set": "Set PixelDrain Key", "back": "pixeldrain",
+        "desc": "Your PixelDrain API key. Used by /uphoster (/up) to upload files to PixelDrain",
+        "ask": 'Send your PixelDrain API key.\nGet it from <a href="https://pixeldrain.com/user/api_keys">pixeldrain.com/user/api_keys</a>',
+    },
     "rclone": {
         "title": "RClone Settings", "label": "RClone.Conf File", "set": "Set RClone", "back": "mirror",
         "desc": "RClone is a command-line program to sync files and directories to and from different "
@@ -356,7 +378,7 @@ def _menu_value(uid, kind, s):
         return "Exists" if thumb_of(uid) else "Not Exists"
     if kind == "rclone":
         return "Exists" if rclone_of(uid) else "Not Exists"
-    return _val(s[kind])
+    return _val(s[kind], secret=(kind == "pdkey"))
 
 
 def _menu_exists(uid, kind, s):
@@ -370,9 +392,10 @@ def _menu_exists(uid, kind, s):
 def _menu(uid, kind, s, user):
     m = MENUS[kind]
     text = (
-        f"<b><u>☰ {m['title']} :</u></b>\n\n"
-        f"➲ <b>{m['label']}</b> : {_menu_value(uid, kind, s)}\n\n"
-        f"➲ <b>Description</b> : <i>{m['desc']}</i>"
+        f"⌬ <b>{m['title']} :</b>\n"
+        "│\n"
+        f"┠ <b>{m['label']}</b> → {_menu_value(uid, kind, s)}\n"
+        f"┖ <b>Description</b> → <i>{m['desc']}</i>"
     )
     rows = [[B(m["set"], cb(uid, "ask", kind), GREEN)]]
     if _menu_exists(uid, kind, s):
@@ -385,10 +408,12 @@ def prompt_text(uid, kind):
     m = MENUS[kind]
     s = get(uid)
     return (
-        f"<b><u>☰ {m['title']} :</u></b>\n\n"
-        f"➲ <b>{m['label']}</b> : {_menu_value(uid, kind, s)}\n\n"
-        f"➲ <b>Description</b> : <i>{m['desc']}</i>\n\n"
-        f"{m['ask']}\n<b>Timeout:</b> <code>{timeout_of(kind)} sec</code>\n"
+        f"⌬ <b>{m['title']} :</b>\n"
+        "│\n"
+        f"┠ <b>{m['label']}</b> → {_menu_value(uid, kind, s)}\n"
+        f"┖ <b>Description</b> → <i>{m['desc']}</i>\n\n"
+        f"<i>{m['ask']}</i>\n"
+        f"┖ <b>Time Left :</b> <code>{timeout_of(kind)} sec</code>\n"
         "<i>(In groups, reply to this message.)</i>"
     )
 
@@ -421,37 +446,43 @@ def panel(uid, name, user=None):
         "split": _split,
         "confirm": _confirm,
         "meta": _meta,
+        "pixeldrain": _pixeldrain,
     }.get(name, _main)(uid, s, user)
 
 
+LANGS = {
+    "en": "English", "bn": "Bengali", "hi": "Hindi", "ur": "Urdu", "ar": "Arabic", "es": "Spanish",
+    "fr": "French", "de": "German", "ru": "Russian", "pt": "Portuguese", "id": "Indonesian", "tr": "Turkish",
+    "it": "Italian", "ta": "Tamil", "te": "Telugu", "ml": "Malayalam", "mr": "Marathi", "ne": "Nepali",
+}
+
+
+def _tag(uid, user):
+    return getattr(user, "mention", None) or str(uid)
+
+
 def _main(uid, s, user):
-    if user is not None:
-        full = " ".join(x for x in (user.first_name, getattr(user, "last_name", None)) if x)
-        uname = f"@{user.username}" if getattr(user, "username", None) else "N/A"
-        dc = getattr(user, "dc_id", None) or "N/A"
-    else:
-        full, uname, dc = "N/A", "N/A", "N/A"
+    code = getattr(user, "language_code", None)
+    lang = LANGS.get((code or "").split("-")[0].lower(), (code or "N/A").upper()) if code else "N/A"
+    uname = f"@{user.username}" if getattr(user, "username", None) else "N/A"
     text = (
-        "<b><u>☰ User Settings :</u></b>\n\n"
-        f"┌ <b>Name</b> : {_e(full)} ( <code>{uid}</code> )\n"
-        f"├ <b>Username</b> : {_e(uname)}\n"
-        f"├ <b>Telegram DC</b> : {_e(dc)}\n"
-        "└ <b>Language</b> : English\n\n"
-        "<b>➲ <u>Available Args :</u></b>\n"
-        "• <code>-s</code> or <code>-set</code> : Set Directly via Arg\n"
-        "   <code>/us -s font bold</code>\n"
-        "   <code>/us -s prefix [GRP]\\s</code>\n"
-        "• Keys : <code>thumb prefix suffix remove replace caption font rename mode split equal shots "
-        "mediainfo ytopts meta reset</code>"
+        "⌬ <b>User Settings :</b>\n"
+        "│\n"
+        f"┟ <b>Name</b> → {_tag(uid, user)}\n"
+        f"┠ <b>UserID</b> → #ID{uid}\n"
+        f"┠ <b>Username</b> → {_e(uname)}\n"
+        f"┠ <b>Telegram DC</b> → {getattr(user, 'dc_id', None) or 'N/A'}\n"
+        f"┖ <b>Telegram Lang</b> → {_e(lang)}"
     )
     rows = [
-        [B("Universal Settings", cb(uid, "go", "uni"), GREEN)],
-        [B("Mirror Settings", cb(uid, "go", "mirror"), GREEN)],
+        [B("Universal Settings", cb(uid, "go", "uni"), GREEN), B("Mirror Settings", cb(uid, "go", "mirror"), GREEN)],
         [B("Leech Settings", cb(uid, "go", "leech"), GREEN)],
     ]
+    foot = []
     if has_changes(uid):
-        rows.append([B("Reset Setting", cb(uid, "reset"), RED)])
-    rows.append([B("Close", cb(uid, "close"), RED)])
+        foot.append(B("Reset All", cb(uid, "reset"), RED))
+    foot.append(B("Close", cb(uid, "close"), RED))
+    rows.append(foot)
     return text, rows
 
 
@@ -469,12 +500,14 @@ def _universal(uid, s, user):
     used = daily_used(uid)
     last = USERS.get(str(uid), {}).get("last_used")
     text = (
-        f"<b><u>☰ Universal Settings</u> : {_who(uid, user)}</b>\n\n"
-        f"┌ <b>YT-DLP Options</b> : {_val(s['ytopts'])}\n"
-        f"├ <b>Daily Tasks</b> : {used if limit else '∞'} / {limit or '∞'} per day\n"
-        f"├ <b>Last Bot Used</b> : {htime(time.time() - last) + ' ago' if last else 'Never'}\n"
-        f"├ <b>MediaInfo Mode</b> : {_onoff(s['mediainfo'])}\n"
-        "└ <b>User Bot PM</b> : Force Enabled"
+        "⌬ <b>Universal Settings :</b>\n"
+        f"┟ <b>Name</b> → {_tag(uid, user)}\n"
+        "┃\n"
+        f"┠ <b>YT-DLP Options</b> → {_val(s['ytopts'])}\n"
+        f"┠ <b>Daily Tasks</b> → {used if limit else '∞'} / {limit or '∞'} per day\n"
+        f"┠ <b>Last Bot Used</b> → {htime(time.time() - last) + ' ago' if last else 'Never'}\n"
+        f"┠ <b>MediaInfo Mode</b> → {_onoff(s['mediainfo'])}\n"
+        "┖ <b>User Bot PM</b> → Force Enabled"
     )
     rows = [
         [
@@ -492,53 +525,71 @@ def _universal(uid, s, user):
 
 def _mirror(uid, s, user):
     text = (
-        f"<b><u>☰ Mirror/Clone Settings</u> : {_who(uid, user)}</b>\n\n"
-        f"└ <b>RClone Config</b> : {'Exists' if rclone_of(uid) else 'Not Exists'}"
+        "⌬ <b>Mirror/Clone Settings :</b>\n"
+        f"┟ <b>Name</b> → {_tag(uid, user)}\n"
+        "┃\n"
+        f"┠ <b>RClone Config</b> → {'Exists' if rclone_of(uid) else 'Not Exists'}\n"
+        f"┖ <b>PixelDrain Key</b> → {_val(s['pdkey'] or C.PIXELDRAIN_KEY, secret=True)}"
     )
-    rows = [[B("RClone", cb(uid, "go", "m_rclone"), GREEN)], _tail(uid, "main")]
+    rows = [
+        [B("RClone", cb(uid, "go", "m_rclone"), GREEN), B("PixelDrain Tools", cb(uid, "go", "pixeldrain"), GREEN)],
+        _tail(uid, "main"),
+    ]
+    return text, rows
+
+
+def _pixeldrain(uid, s, user):
+    key = s["pdkey"] or C.PIXELDRAIN_KEY
+    text = (
+        "⌬ <b>PixelDrain Settings :</b>\n"
+        f"┟ <b>Name</b> → {_tag(uid, user)}\n"
+        "┃\n"
+        f"┖ <b>PixelDrain Key</b> → {_val(key, secret=True)}"
+        + ("" if s["pdkey"] or not C.PIXELDRAIN_KEY else " <i>(owner's key)</i>")
+    )
+    rows = [[B("PixelDrain Key", cb(uid, "go", "m_pdkey"), GREEN)], _tail(uid, "mirror")]
     return text, rows
 
 
 def _leech(uid, s, user):
     shots = s["shots"]
     text = (
-        f"<b><u>☰ Leech Settings</u> : {_who(uid, user)}</b>\n\n"
-        f"┌ <b>Leech Type</b> : {'Document' if s['as_doc'] else 'Media'}\n"
-        f"├ <b>Leech Thumbnail</b> : {'Exists' if thumb_of(uid) else 'Not Exists'}\n"
-        f"├ <b>Leech Split Size</b> : {'Auto' if not s['split'] else hsize(s['split'])} "
+        "⌬ <b>Leech Settings :</b>\n"
+        f"┟ <b>Name</b> → {_tag(uid, user)}\n"
+        "┃\n"
+        f"┠ <b>Leech Type</b> → {'Document' if s['as_doc'] else 'Media'}\n"
+        f"┠ <b>Leech Thumbnail</b> → {'Exists' if thumb_of(uid) else 'Not Exists'}\n"
+        f"┠ <b>Leech Split Size</b> → {'Auto' if not s['split'] else hsize(s['split'])} "
         f"(max {hsize(split_limit(s))})\n"
-        f"├ <b>Equal Splits</b> : {_onoff(s['equal'])}\n"
-        f"├ <b>Leech Prefix</b> : {_val(s['prefix'])}\n"
-        f"├ <b>Leech Suffix</b> : {_val(s['suffix'])}\n"
-        f"├ <b>Leech Remove</b> : {_val(s['remove'])}\n"
-        f"├ <b>Leech Replace</b> : {_val(s['replace'])}\n"
-        f"├ <b>Leech Caption</b> : {_val(s['caption'])}\n"
-        f"├ <b>Caption Font</b> : {FONTS[s['font']][0]}\n"
-        f"├ <b>Leech Auto Rename</b> : {_val(s['rename'])}\n"
-        f"├ <b>Leech Metadata</b> : {_val(s['meta'])}\n"
-        f"└ <b>Screenshots</b> : {shots if shots else 'Disabled'}"
+        f"┠ <b>Equal Splits</b> → {_onoff(s['equal'])}\n"
+        f"┠ <b>Leech Prefix</b> → {_val(s['prefix'])}\n"
+        f"┠ <b>Leech Suffix</b> → {_val(s['suffix'])}\n"
+        f"┠ <b>Leech Remove</b> → {_val(s['remove'])}\n"
+        f"┠ <b>Leech Replace</b> → {_val(s['replace'])}\n"
+        f"┠ <b>Leech Caption</b> → {_val(s['caption'])}\n"
+        f"┠ <b>Caption Font</b> → {FONTS[s['font']][0]}\n"
+        f"┠ <b>Leech Auto Rename</b> → {_val(s['rename'])}\n"
+        f"┠ <b>Leech Metadata</b> → {_val(s['meta'])}{' (Remove ON)' if s['rmeta'] else ''}\n"
+        f"┖ <b>Screenshots</b> → {shots if shots else 'Disabled'}"
     )
     rows = [
+        [B("Thumbnail Settings", cb(uid, "go", "m_thumb"), GREEN)],
         [
             B("Send As Media" if s["as_doc"] else "Send As Document", cb(uid, "tog", "as_doc", "leech"), GREEN),
-            B("Thumbnail", cb(uid, "go", "m_thumb"), GREEN),
+            B("Leech Split Size", cb(uid, "go", "split"), GREEN),
         ],
         [
-            B("Leech Split Size", cb(uid, "go", "split"), GREEN),
             B(
                 "Disable Equal Splits" if s["equal"] else "Enable Equal Splits",
                 cb(uid, "tog", "equal", "leech"),
                 RED if s["equal"] else GREEN,
             ),
+            B(f"Screenshot: {shots if shots else 'OFF'}", cb(uid, "cyc", "shots", "leech"), GREEN),
         ],
         [B("Leech Prefix", cb(uid, "go", "m_prefix"), GREEN), B("Leech Suffix", cb(uid, "go", "m_suffix"), GREEN)],
         [B("Leech Remove", cb(uid, "go", "m_remove"), GREEN), B("Leech Replace", cb(uid, "go", "m_replace"), GREEN)],
         [B("Leech Caption", cb(uid, "go", "m_caption"), GREEN), B("Caption Font", cb(uid, "go", "font"), GREEN)],
-        [
-            B("Leech Auto Rename", cb(uid, "go", "m_rename"), GREEN),
-            B(f"Screenshot: {shots if shots else 'OFF'}", cb(uid, "cyc", "shots", "leech"), GREEN),
-        ],
-        [B("Leech Metadata", cb(uid, "go", "meta"), GREEN)],
+        [B("Leech Auto Rename", cb(uid, "go", "m_rename"), GREEN), B("Leech Metadata", cb(uid, "go", "meta"), GREEN)],
         _tail(uid, "main"),
     ]
     return text, rows
@@ -553,22 +604,33 @@ def parse_meta(text):
     for part in (text or "").split("|"):
         key, sep, val = part.partition("=")
         key = key.strip().lower()
-        if sep and re.fullmatch(r"[a-z0-9_]{1,30}", key) and val.strip():
-            out[key] = val.strip()
+        if sep and re.fullmatch(r"[a-z0-9_]{1,30}", key):
+            out[key] = val.strip()  # an empty value clears that tag
     return out
 
 
 def _meta(uid, s, user):
     text = (
-        f"<b><u>☰ Leech Metadata</u> : {_who(uid, user)}</b>\n\n"
-        f"┌ <b>Global Metadata</b> : {_val(s['meta'])}\n"
-        f"├ <b>Video Metadata</b> : {_val(s['vmeta'])}\n"
-        f"├ <b>Audio Metadata</b> : {_val(s['ameta'])}\n"
-        f"└ <b>Subtitle Metadata</b> : {_val(s['smeta'])}"
+        "⌬ <b>Leech Metadata :</b>\n"
+        f"┟ <b>Name</b> → {_tag(uid, user)}\n"
+        "┃\n"
+        f"┠ <b>Global Metadata</b> → {_val(s['meta'])}\n"
+        f"┠ <b>Video Metadata</b> → {_val(s['vmeta'])}\n"
+        f"┠ <b>Audio Metadata</b> → {_val(s['ameta'])}\n"
+        f"┠ <b>Subtitle Metadata</b> → {_val(s['smeta'])}\n"
+        f"┖ <b>Remove Metadata</b> → {_onoff(s['rmeta'])}"
+        + ("\n\n<i>Remove Metadata is ON: every tag is stripped and the values above are ignored.</i>" if s["rmeta"] else "")
     )
     rows = [
         [B("Metadata", cb(uid, "go", "m_meta"), GREEN), B("Video Metadata", cb(uid, "go", "m_vmeta"), GREEN)],
         [B("Audio Metadata", cb(uid, "go", "m_ameta"), GREEN), B("Subtitle Metadata", cb(uid, "go", "m_smeta"), GREEN)],
+        [
+            B(
+                "Disable Remove Metadata" if s["rmeta"] else "Enable Remove Metadata",
+                cb(uid, "tog", "rmeta", "meta"),
+                RED if s["rmeta"] else GREEN,
+            )
+        ],
         _tail(uid, "leech"),
     ]
     return text, rows
@@ -615,7 +677,7 @@ def _split(uid, s, user):
 # ----------------------------------------------------------------- direct set: /us -s key value
 KEYS_HELP = (
     "thumb, prefix, suffix, remove, replace, caption, font, rename, mode, split, equal, shots, "
-    "mediainfo, ytopts, meta, vmeta, ameta, smeta, reset"
+    "mediainfo, ytopts, meta, vmeta, ameta, smeta, rmeta, pdkey, reset"
 )
 
 
@@ -636,6 +698,12 @@ def set_direct(uid, key, value):
             except ValueError as e:
                 return f"❌ {e}"
         put(uid, key, "" if clear else value)
+    elif key == "pdkey":
+        put(uid, "pdkey", "" if clear else value)
+    elif key == "rmeta":
+        if value.lower() not in ("on", "off", "true", "false", "1", "0"):
+            return "❌ Use <code>on</code> or <code>off</code>"
+        put(uid, "rmeta", value.lower() in ("on", "true", "1"))
     elif key in META_KEYS:
         if not clear and not parse_meta(value):
             return "❌ Use <code>key=value|key2=value2</code>, e.g. <code>title={basename}|author=@MyChannel</code>"
