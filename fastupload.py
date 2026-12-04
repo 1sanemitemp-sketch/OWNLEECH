@@ -29,6 +29,14 @@ MAX_FILE = 4000 * 1024 * 1024
 RETRIES = 5
 
 STATS = {"fast": 0, "fallback": 0}
+INFLIGHT = {"sem": None}
+
+
+def inflight():
+    """One cap for ALL uploads together: Telegram answers too many parallel parts with FloodWait."""
+    if INFLIGHT["sem"] is None:
+        INFLIGHT["sem"] = asyncio.Semaphore(C.UPLOAD_SESSIONS * C.UPLOAD_WORKERS)
+    return INFLIGHT["sem"]
 
 
 class SessionPool:
@@ -169,7 +177,8 @@ async def _upload(client, session_cls, path, progress, progress_args):
             rpc, nbytes = item
             for attempt in range(1, RETRIES + 1):
                 try:
-                    await session.invoke(rpc)
+                    async with inflight():
+                        await session.invoke(rpc)
                     break
                 except errors.FloodWait as e:
                     await asyncio.sleep(min(getattr(e, "value", 1) + 1, 60))

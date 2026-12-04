@@ -450,7 +450,11 @@ async def start_aria():
 async def dl_aria(t, real_name=None):
     t.engine = "Aria2"
     opts = {"dir": t.dir}
-    if real_name:  # exact name from the server (Content-Disposition): never guessed from the URL
+    if t.new_name and not t.extract and not t.zip:  # -n: the file is downloaded under the name you gave
+        ext = os.path.splitext(t.new_name)[1] or os.path.splitext(real_name or urllib.parse.urlparse(t.link).path)[1]
+        opts["out"] = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+        t.name = opts["out"]
+    elif real_name:  # exact name from the server (Content-Disposition): never guessed from the URL
         opts["out"] = real_name
     gid = await rpc("aria2.addUri", [t.link], opts)
     t.gid = gid
@@ -690,7 +694,8 @@ def rename_one(t, f):
     ext = os.path.splitext(f)[1]
     n = t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext
     new = os.path.join(os.path.dirname(f), U.safe_filename(n))
-    os.rename(f, new)
+    if new != f:
+        os.rename(f, new)
     return new
 
 
@@ -898,11 +903,21 @@ async def copy_to(sent, chat_id, rk):
 
 
 def with_name(method, name):
-    """Pass the exact file name to Telegram when this library supports it."""
-    try:
-        return {"file_name": name} if "file_name" in inspect.signature(method).parameters else {}
-    except (TypeError, ValueError):
-        return {}
+    """No explicit file_name: the library takes the real name of the file on disk, exactly as it is.
+
+    (An explicit file_name went through the library's own name cleaning, which turned spaces into
+    underscores and dropped [brackets] in the Telegram file name.)
+    """
+    return {}
+
+
+def sent_name(msg):
+    """File name Telegram stored for a sent message (for the log)."""
+    for attr in ("video", "document", "audio"):
+        media = getattr(msg, attr, None)
+        if media is not None:
+            return getattr(media, "file_name", None)
+    return None
 
 
 TELEGRAPH = {"token": None}
@@ -1154,6 +1169,11 @@ async def send_file(t, f, s, thumb, prog):
             document=f, thumb=th, force_document=True, **with_name(app.send_document, name), **kw
         )
 
+    stored = sent_name(sent)
+    if stored != name:
+        log.warning("file name changed on upload: disk=%r telegram=%r", name, stored)
+    else:
+        log.info("uploaded as %r", stored)
     delivered = [(name, sent)]
     spawn(log_copy("leech", sent))
     for extra in t.dests[1:]:
@@ -1978,6 +1998,16 @@ async def status_cb(_, q):
     await q.answer("Refreshed")
 
 
+async def cancel_reply(m, text):
+    """Error text -> reply. Success -> nothing, the command message is removed (like WZML-X)."""
+    if text:
+        return await reply(m, text)
+    try:
+        await m.delete()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def do_cancel(uid, tid):
     t = TASKS.get(tid)
     if not t:
@@ -1990,7 +2020,7 @@ async def do_cancel(uid, tid):
             await rpc("aria2.remove", t.gid)
         except Exception:  # noqa: BLE001
             pass
-    return f"🛑 Cancelling task <code>{t.id}</code> ..."
+    return None  # success is silent: the task itself posts the "Stopped!" block
 
 
 @app.on_message(filters.command(cmds("cancel", "c")))
@@ -2000,12 +2030,12 @@ async def cancel_cmd(_, m):
     uid = m.from_user.id
     args = (m.text or "").split()[1:]
     if args:
-        return await reply(m, await do_cancel(uid, args[0].lstrip("_")))
+        return await cancel_reply(m, await do_cancel(uid, args[0].lstrip("_")))
     mine = [t for t in TASKS.values() if t.uid == uid]
     if not mine:
         return await reply(m, "You have no running tasks.")
     if len(mine) == 1:
-        return await reply(m, await do_cancel(uid, mine[0].id))
+        return await cancel_reply(m, await do_cancel(uid, mine[0].id))
     lines = "\n".join(f"/c{SUF}_{t.id} — <code>{html.escape(t.name or t.link)}</code>" for t in mine)
     await reply(m, "You have several tasks. Tap the one to cancel:\n\n" + lines)
 
@@ -2014,7 +2044,7 @@ async def cancel_cmd(_, m):
 async def cancel_msg(_, m):
     if not m.from_user or not authorized(m):
         return
-    await reply(m, await do_cancel(m.from_user.id, m.matches[0].group(1)))
+    await cancel_reply(m, await do_cancel(m.from_user.id, m.matches[0].group(1)))
 
 
 @app.on_message(filters.command(cmds("cancelall", "ca")))
@@ -2032,7 +2062,13 @@ async def cancelall_cmd(_, m):
                     await rpc("aria2.remove", t.gid)
                 except Exception:  # noqa: BLE001
                     pass
-    await reply(m, f"🛑 Cancelling <b>{n}</b> task(s)." if n else "No running tasks to cancel.")
+    if n:
+        try:
+            await m.delete()
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        await reply(m, "No running tasks to cancel.")
 
 
 # ------------------------------------------------------------------ handlers: authorization
