@@ -1150,8 +1150,17 @@ async def send_file(t, f, s, thumb, prog):
     cv = (t.cover if t.thumb else S.cover_of(t.uid)) or thumb
     if is_video and not thumb:
         th, cv = await make_covers(f, dur, f"{t.id}_{tag}")
-    if USER and size > C.SPLIT_SIZE:  # bigger than a bot can upload -> Premium account, then the bot copies it
-        sent = await send_via_user(t, f, kind, s, caption, kw.get("reply_markup"), th, cv, info, name, prog)
+    long_name = bool(USER) and C.NAME_VIA_USER and len(name) > C.LONG_NAME
+    sent = None
+    if USER and (size > C.SPLIT_SIZE or long_name):  # too big for a bot / long name -> Premium account, bot copies
+        try:
+            sent = await send_via_user(t, f, kind, s, caption, kw.get("reply_markup"), th, cv, info, name, prog)
+        except Exception as e:  # noqa: BLE001
+            if size > C.SPLIT_SIZE or t.cancel:
+                raise
+            log.warning("upload via the user account failed (%r) - the bot uploads it (name may be changed)", e)
+    if sent is not None:
+        pass
     elif not s["as_doc"] and is_video:
         extra_kw = {COVER_PARAM: cv} if (COVER_OK and cv) else {}
         sent = await app.send_video(
@@ -1274,6 +1283,8 @@ async def upload_all(t, files, s):
         async def prog(cur, total):
             if t.cancel:
                 app.stop_transmission()
+                if USER:
+                    USER.stop_transmission()
             part[i] = cur
             tick(t, sum(part.values()))
 
