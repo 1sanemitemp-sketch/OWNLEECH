@@ -6,3 +6,4 @@ data/
 downloads/
 *.session
 *.session-journal
+log.txt

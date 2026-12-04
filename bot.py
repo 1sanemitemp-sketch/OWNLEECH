@@ -53,7 +53,17 @@ from compat import (
     types,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log.txt")
+_handlers = [logging.StreamHandler()]
+try:  # same idea as WZML-X: everything is also written to log.txt, /log sends it to the owner
+    from logging.handlers import RotatingFileHandler
+
+    _handlers.append(RotatingFileHandler(LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=1, encoding="utf-8"))
+except OSError:
+    LOG_FILE = None
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=_handlers
+)
 log = logging.getLogger("leechbot")
 
 # uvloop (if installed) gives noticeably lower overhead under heavy upload / download load
@@ -1463,6 +1473,7 @@ def help_text(owner=False):
             f"{_c('botsettings', 'bs')}: Bot settings (task limits, size limits ...).",
             f"{_c('authorize', 'a')} [id]: Authorize a chat or a user.",
             f"{_c('unauthorize', 'ua')} [id]: Unauthorize a chat or a user.",
+            f"/log{SUF}: Get the bot log file (send it to the developer when something breaks).",
         ]
     return "\n".join(lines)
 
@@ -1482,6 +1493,7 @@ OWNER_COMMANDS = USER_COMMANDS + [
     ("botsettings", "Bot limits (owner) • short: /bs"),
     ("authorize", "Authorize a user or group • short: /a"),
     ("unauthorize", "Remove authorization • short: /ua"),
+    ("log", "Get the bot log file (owner)"),
 ]
 
 
@@ -2036,6 +2048,29 @@ def target_id(m):
     if not is_private(m):
         return m.chat.id
     return None
+
+
+@app.on_message(filters.command(cmds("log")))
+async def log_cmd(_, m):
+    """Owner only: send log.txt (like WZML-X). Errors, tracebacks and task info are all in it."""
+    if not m.from_user or m.from_user.id != C.OWNER_ID:
+        return
+    for h in logging.getLogger().handlers:
+        try:
+            h.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    if not LOG_FILE or not os.path.isfile(LOG_FILE) or os.path.getsize(LOG_FILE) == 0:
+        return await reply(m, "❌ The log file is empty or missing.")
+    try:
+        await app.send_document(
+            m.chat.id, LOG_FILE, caption=f"<b>Bot log</b> • {C.BOT_VERSION} • {U.hsize(os.path.getsize(LOG_FILE))}",
+            file_name="log.txt", **reply_kwargs(m.id),
+        )
+    except TypeError:
+        await app.send_document(m.chat.id, LOG_FILE, caption="Bot log")
+    except Exception as e:  # noqa: BLE001
+        await reply(m, f"❌ Could not send the log: <code>{html.escape(str(e)[:300])}</code>")
 
 
 @app.on_message(filters.command(cmds("authorize", "a")))
