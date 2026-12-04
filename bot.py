@@ -229,6 +229,15 @@ def over_limit(t, total, key):
             )
 
 
+def guess_name(link, new_name=None):
+    """Name to show from the very first second (no 'Fetching info...'): the -n name, else the one in the link."""
+    ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlparse(link).path))[1]
+    if new_name:
+        return new_name if os.path.splitext(new_name)[1] else new_name + ext
+    base = os.path.basename(urllib.parse.unquote(urllib.parse.urlparse(link).path))
+    return base if os.path.splitext(base)[1] else ""
+
+
 class Task:
     def __init__(self, m, link, z, e, name, thumb_link, dests, mode="leech"):
         user = m.from_user
@@ -257,7 +266,7 @@ class Task:
         self.capnames = {}
         self.owner = user.id == C.OWNER_ID
         self.engine = "-"
-        self.name = ""
+        self.name = guess_name(link, name)
         self.final_name = ""
         self.total = 0
         self.done = 0
@@ -279,7 +288,7 @@ def render(t, n=None):
     link = f' <a href="{html.escape(src, quote=True)}">[Link]</a>' if src.startswith(("http://", "https://")) else ""
     num = f"<b>{n}.</b> " if n else ""
     return (
-        f"{num}<b><i>{html.escape(t.name or 'Fetching info...')}</i></b>\n"
+        f"{num}<b><i>{html.escape(t.name or urllib.parse.urlparse(t.link).netloc or 'Starting...')}</i></b>\n"
         f"<b>Task By</b> {t.mention} ( <code>#ID{t.uid}</code> ){link}\n"
         f"┟ [{U.bar(pct)}] {pct:.2f}%\n"
         f"┠ <b>Processed</b> → {U.hsize(t.done)} of {U.hsize(t.total)}\n"
@@ -569,6 +578,8 @@ async def download(t):
     direct, real = await probe(t.link)
     if real:
         log.info("task %s: server file name = %r", t.id, real)
+        if not t.new_name:
+            t.name = real
     if direct:
         try:
             await dl_aria(t, real)
@@ -1439,7 +1450,7 @@ async def run_task(t):
             files = await make_zip(t, files)
         elif t.new_name and len(files) == 1:
             files = [rename_one(t, files[0])]
-        files = await smart_names(t, files, s, auto=not t.new_name)
+        files = await smart_names(t, files, s)
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
         if t.mode != "pd":
