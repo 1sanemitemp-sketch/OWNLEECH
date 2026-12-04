@@ -78,10 +78,10 @@ AUTHORIZED_CHATS = {
     if x.lstrip("-").isdigit()
 }
 
-# Telegram renames files that a BOT uploads when the name is longer than ~64 characters (spaces become
-# underscores, [brackets] are dropped, the name is cut). A Premium / user account is not renamed, so with
-# STRING_SESSION set, files with long names are uploaded by that account and then copied by the bot.
-NAME_VIA_USER = _bool("NAME_VIA_USER", True)
+# Telegram rewrites file names longer than 64 characters (spaces -> underscores, brackets dropped, cut).
+# The bot therefore cuts long names to 64 characters like WZML-X (the caption keeps the full name).
+# Optional: NAME_VIA_USER=1 uploads long names with the STRING_SESSION account instead (experimental).
+NAME_VIA_USER = _bool("NAME_VIA_USER", False)
 LONG_NAME = 60
 
 # --- Force subscribe (WZML-X style) -----------------------------------------

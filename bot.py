@@ -168,7 +168,11 @@ async def run(*cmd, cwd=None):
     p = await asyncio.create_subprocess_exec(
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd
     )
-    out, err = await p.communicate()
+    try:
+        out, err = await p.communicate()
+    except asyncio.CancelledError:  # task cancelled: do not leave ffmpeg / ffprobe running
+        p.kill()
+        raise
     return p.returncode, out.decode(errors="ignore"), err.decode(errors="ignore")
 
 
@@ -245,6 +249,7 @@ class Task:
         self.thumb_link = thumb_link
         self.thumb = None
         self.cover = None
+        self.job = None
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain uphoster)
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
@@ -601,19 +606,23 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, cwd=cwd
     )
     tail = b""
-    while True:
-        chunk = await p.stdout.read(4096)
-        if not chunk:
-            break
-        tail = (tail + chunk)[-2000:]
-        found = re.findall(rb"(\d{1,3})%", chunk)
-        if found:
-            tick(t, base + int(size * min(int(found[-1]), 100) / 100))
-        if t.cancel:
-            p.kill()
-            await p.wait()
-            raise Cancelled
-    rc = await p.wait()
+    try:
+        while True:
+            chunk = await p.stdout.read(4096)
+            if not chunk:
+                break
+            tail = (tail + chunk)[-2000:]
+            found = re.findall(rb"(\d{1,3})%", chunk)
+            if found:
+                tick(t, base + int(size * min(int(found[-1]), 100) / 100))
+            if t.cancel:
+                p.kill()
+                await p.wait()
+                raise Cancelled
+        rc = await p.wait()
+    except asyncio.CancelledError:
+        p.kill()
+        raise
     return rc, tail.decode(errors="ignore")
 
 
@@ -760,6 +769,27 @@ def meta_args(text, name, spec=""):
         val = re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), m.group(0))), val)
         args += [f"-metadata{spec}", f"{key}={val}"]
     return args
+
+
+def fit_names(t, files, limit):
+    """Like WZML-X: a file name over 60 characters is cut to 64 (Telegram rewrites longer ones: spaces become
+    underscores, [brackets] vanish). The caption keeps the FULL name."""
+    out = []
+    for f in files:
+        d, n = os.path.split(f)
+        if len(n) <= C.LONG_NAME:
+            out.append(f)
+            continue
+        stem, ext = os.path.splitext(n)
+        room = 64 - len(ext) - (4 if os.path.getsize(f) > limit else 0)  # split parts add ".001"
+        short = stem[:room].rstrip(" ._-([")
+        dst = unique_path(d, short + ext)
+        os.rename(f, dst)
+        new = os.path.basename(dst)
+        t.capnames[new] = t.capnames.get(n) or html.escape(n)
+        log.info("task %s: file name cut for Telegram: %r -> %r", t.id, n, new)
+        out.append(dst)
+    return out
 
 
 async def chapter_count(path):
@@ -1178,6 +1208,8 @@ async def send_file(t, f, s, thumb, prog):
             document=f, thumb=th, force_document=True, **with_name(app.send_document, name), **kw
         )
 
+    if sent is None or t.cancel:  # the library returns None when the transfer was stopped
+        raise Cancelled
     stored = sent_name(sent)
     if stored != name:
         log.warning("file name changed on upload: disk=%r telegram=%r", name, stored)
@@ -1410,6 +1442,8 @@ async def run_task(t):
         files = await smart_names(t, files, s, auto=not t.new_name)
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
+        if t.mode != "pd":
+            files = fit_names(t, files, S.split_limit(s))
         if t.mode == "pd":  # PixelDrain has no 2 GB limit: no splitting, no Telegram upload
             t.final_name = os.path.basename(files[0]) if len(files) == 1 else t.name
             results, list_id = await pd_upload(t, files)
@@ -1421,7 +1455,7 @@ async def run_task(t):
         t.final_name = os.path.basename(final[0]) if len(final) == 1 else t.name
         delivered = await upload_all(t, final, s)
         await finish_ok(t, final, delivered)
-    except Cancelled:
+    except (Cancelled, asyncio.CancelledError):
         await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))
     except Exception as e:  # noqa: BLE001
         if t.cancel:
@@ -1953,7 +1987,7 @@ async def launch(m, mode="leech", tokens=None):
             f" ┗ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>",
         )
     )
-    spawn(run_task(t))
+    t.job = spawn(run_task(t))
     await ensure_status(m.chat.id, m)
 
 
@@ -2009,6 +2043,24 @@ async def status_cb(_, q):
     await q.answer("Refreshed")
 
 
+async def hard_cancel(t):
+    """Stop a task right now, whatever it is doing (download, extract, ffmpeg, split, upload)."""
+    t.cancel = True
+    if t.gid:
+        try:
+            await rpc("aria2.remove", t.gid)
+        except Exception:  # noqa: BLE001
+            pass
+    for client in (app, USER):
+        if client:
+            try:
+                client.stop_transmission()
+            except BaseException:  # noqa: BLE001 - raises StopTransmission by design
+                pass
+    if t.job and not t.job.done():
+        t.job.cancel()
+
+
 async def cancel_reply(m, text):
     """Error text -> reply. Success -> nothing, the command message is removed (like WZML-X)."""
     if text:
@@ -2025,12 +2077,7 @@ async def do_cancel(uid, tid):
         return "Task not found (maybe it already finished)."
     if uid not in (t.uid, C.OWNER_ID):
         return "This is not your task!"
-    t.cancel = True
-    if t.gid:
-        try:
-            await rpc("aria2.remove", t.gid)
-        except Exception:  # noqa: BLE001
-            pass
+    await hard_cancel(t)
     return None  # success is silent: the task itself posts the "Stopped!" block
 
 
@@ -2066,13 +2113,8 @@ async def cancelall_cmd(_, m):
     n = 0
     for t in list(TASKS.values()):
         if uid == C.OWNER_ID or t.uid == uid:
-            t.cancel = True
             n += 1
-            if t.gid:
-                try:
-                    await rpc("aria2.remove", t.gid)
-                except Exception:  # noqa: BLE001
-                    pass
+            await hard_cancel(t)
     if n:
         try:
             await m.delete()

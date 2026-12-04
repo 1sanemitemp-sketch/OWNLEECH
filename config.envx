@@ -35,8 +35,8 @@ DATABASE_URL=
 AUTHORIZED_CHATS=
 # Force subscribe: users must join these channels first (IDs like -100123.. or @username, space separated; bot = admin)
 FSUB_IDS=
-# Long file names (over 60 characters): upload them with the STRING_SESSION account so Telegram keeps the exact name
-NAME_VIA_USER=1
+# Experimental (default 0): upload long names with the STRING_SESSION account instead of cutting them to 64 characters
+NAME_VIA_USER=0
 
 # --- Commands ------------------------------------------------------
 # COMMAND_SUFFIX=1  ->  /leech1 /l1 /usetting1 /us1 /status1 /stats1 ...   (/start never changes)
