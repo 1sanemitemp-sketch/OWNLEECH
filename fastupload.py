@@ -59,12 +59,19 @@ class SessionPool:
                 auth_key = await client.storage.auth_key()
                 test_mode = await client.storage.test_mode()
                 fresh = [session_cls(client, dc_id, auth_key, test_mode, is_media=True) for _ in range(n - len(self.sessions))]
-                results = await asyncio.gather(*(s.start() for s in fresh), return_exceptions=True)
+                async def start(s):
+                    await asyncio.wait_for(s.start(), 25)  # the library alone would retry for minutes
+
+                results = await asyncio.gather(*(start(s) for s in fresh), return_exceptions=True)
                 ok = [s for s, r in zip(fresh, results) if not isinstance(r, BaseException)]
                 bad = [r for r in results if isinstance(r, BaseException)]
-                if bad:
-                    await asyncio.gather(*(s.stop() for s in ok), return_exceptions=True)
+                for s, r in zip(fresh, results):
+                    if isinstance(r, BaseException):
+                        asyncio.ensure_future(s.stop())
+                if not ok and not self.sessions:
                     raise bad[0]
+                if bad:  # work with the connections that did start; try to add the rest later
+                    log.warning("only %s of %s upload connections started (%r)", len(ok), len(fresh), bad[0])
                 self.sessions += ok
             self.users += 1
             return list(self.sessions)

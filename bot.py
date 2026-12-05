@@ -156,6 +156,27 @@ def save_auth():
     db.kv_set("auth", sorted(AUTH))
 
 
+def _quiet_answer():
+    """A button pressed on an old / already answered query raises QUERY_ID_INVALID: ignore it."""
+    from pyrogram.types import CallbackQuery
+
+    orig = CallbackQuery.answer
+
+    async def answer(self, *args, **kwargs):
+        try:
+            return await orig(self, *args, **kwargs)
+        except (errors.QueryIdInvalid, errors.MessageNotModified):
+            return None
+
+    CallbackQuery.answer = answer
+
+
+try:
+    _quiet_answer()
+except Exception:  # noqa: BLE001 - stubs / old library
+    pass
+
+
 # ------------------------------------------------------------------ helpers
 def spawn(coro):
     t = asyncio.ensure_future(coro)
@@ -611,6 +632,9 @@ def tick(t, done):
         t._c, t._t = done, now
 
 
+SEVENZ = shutil.which("7zz") or "7z"  # official 7-Zip (full RAR5 support) when the image has it
+
+
 async def run_7z(t, cmd, size, base=0, cwd=None):
     """Run 7z with -bsp1 and turn its percentage output into task progress."""
     p = await asyncio.create_subprocess_exec(
@@ -622,7 +646,7 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
             chunk = await p.stdout.read(4096)
             if not chunk:
                 break
-            tail = (tail + chunk)[-2000:]
+            tail = (tail + chunk)[-30000:]
             found = re.findall(rb"(\d{1,3})%", chunk)
             if found:
                 tick(t, base + int(size * min(int(found[-1]), 100) / 100))
@@ -634,7 +658,11 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
     except asyncio.CancelledError:
         p.kill()
         raise
-    return rc, tail.decode(errors="ignore")
+    text = tail.decode(errors="ignore")
+    lines = [x.strip() for x in re.split(r"[\r\n]+", text) if x.strip().startswith(("ERROR", "WARNING"))]
+    if rc != 0:
+        log.warning("7z failed (rc=%s): %s", rc, " | ".join(lines[:8]) or text[-300:])
+    return rc, (" | ".join(lines[:3]) if lines else text[-200:])
 
 
 def archive_sets(files):
@@ -680,9 +708,9 @@ async def extract(t):
             size = os.path.getsize(f)
             t.name = os.path.basename(f)
             # -aou: a file that already exists is kept and the new one gets a numbered name
-            rc, tail = await run_7z(t, ["7z", "x", f, f"-o{out}", "-y", "-aou", "-bsp1"], size, base)
+            rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1"], size, base)
             if rc != 0:
-                raise RuntimeError("Extract failed: " + tail[-200:])
+                raise RuntimeError("Extract failed: " + tail)
             base += size
             t.done = base
         for v in vols:
@@ -702,7 +730,7 @@ async def make_zip(t, files):
     t.name, t.total = base + ".zip", total
     t.done = t.speed = t._c = 0
     t._t = time.time()
-    rc, tail = await run_7z(t, ["7z", "a", "-tzip", "-mx=1", "-bsp1", out, "."], total, 0, cwd=t.dir)
+    rc, tail = await run_7z(t, [SEVENZ, "a", "-tzip", "-mx=1", "-bsp1", out, "."], total, 0, cwd=t.dir)
     if rc != 0:
         raise RuntimeError("Zip failed: " + tail[-200:])
     shutil.rmtree(t.dir, ignore_errors=True)
