@@ -280,6 +280,7 @@ class Task:
         self.thumb = None
         self.cover = None
         self.job = None
+        self.password = None
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain uphoster)
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
@@ -632,13 +633,19 @@ def tick(t, done):
         t._c, t._t = done, now
 
 
+def pw_arg(t):
+    return [f"-p{t.password}"] if getattr(t, "password", None) else []
+
+
 SEVENZ = shutil.which("7zz") or "7z"  # official 7-Zip (full RAR5 support) when the image has it
+log.info("Archive tool: %s", SEVENZ)
 
 
 async def run_7z(t, cmd, size, base=0, cwd=None):
     """Run 7z with -bsp1 and turn its percentage output into task progress."""
     p = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, cwd=cwd
+        *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        cwd=cwd,
     )
     tail = b""
     try:
@@ -658,11 +665,16 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
     except asyncio.CancelledError:
         p.kill()
         raise
-    text = tail.decode(errors="ignore")
-    lines = [x.strip() for x in re.split(r"[\r\n]+", text) if x.strip().startswith(("ERROR", "WARNING"))]
+    text = tail.decode(errors="ignore").replace("\x08", "")  # -bsp1 draws its progress with backspaces
+    lines = [x.strip() for x in re.findall(r"(?:ERROR|WARNING)[^\r\n]*", text)]
+    lines += [x.strip() for x in re.findall(r"[^\r\n]*(?:Wrong password|Can not open|Unsupported Method|Data Error|CRC Failed|No space)[^\r\n]*", text)]
+    lines = list(dict.fromkeys(l for l in lines if l))
     if rc != 0:
-        log.warning("7z failed (rc=%s): %s", rc, " | ".join(lines[:8]) or text[-300:])
-    return rc, (" | ".join(lines[:3]) if lines else text[-200:])
+        log.warning("7z failed (rc=%s): %s", rc, " | ".join(lines[:8]) or text[-600:])
+    msg = " | ".join(lines[:3]) if lines else re.sub(r"\s+", " ", text)[-200:]
+    if rc != 0 and re.search(r"password|encrypted", text, re.I):
+        msg = "The archive is password protected. Add the password: -e password (or -z password). " + msg
+    return rc, msg
 
 
 def archive_sets(files):
@@ -708,7 +720,7 @@ async def extract(t):
             size = os.path.getsize(f)
             t.name = os.path.basename(f)
             # -aou: a file that already exists is kept and the new one gets a numbered name
-            rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1"], size, base)
+            rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", *pw_arg(t)], size, base)
             if rc != 0:
                 raise RuntimeError("Extract failed: " + tail)
             base += size
@@ -730,7 +742,7 @@ async def make_zip(t, files):
     t.name, t.total = base + ".zip", total
     t.done = t.speed = t._c = 0
     t._t = time.time()
-    rc, tail = await run_7z(t, [SEVENZ, "a", "-tzip", "-mx=1", "-bsp1", out, "."], total, 0, cwd=t.dir)
+    rc, tail = await run_7z(t, [SEVENZ, "a", "-tzip", "-mx=1", "-bsp1", *pw_arg(t), out, "."], total, 0, cwd=t.dir)
     if rc != 0:
         raise RuntimeError("Zip failed: " + tail[-200:])
     shutil.rmtree(t.dir, ignore_errors=True)
@@ -1525,14 +1537,26 @@ FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd"}
 def parse(tokens):
     link = None
     z = e = pd = False
-    name = thumb = None
+    name = thumb = pw = None
     i = 0
+
+    def password_after(i):
+        """Optional password right after -e / -z (like WZML-X): the next token when it is not a flag or a link."""
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        if nxt and not nxt.startswith("-") and not nxt.startswith(("http://", "https://", "magnet:")):
+            return nxt
+        return None
+
     while i < len(tokens):
         tk = tokens[i]
         if tk in ("-z", "-zip"):
             z = True
+            if p := password_after(i):
+                pw, i = p, i + 1
         elif tk == "-e":
             e = True
+            if p := password_after(i):
+                pw, i = p, i + 1
         elif tk == "-pd":
             pd = True
         elif tk == "-n":
@@ -1549,7 +1573,7 @@ def parse(tokens):
         elif (tk.startswith("http://") or tk.startswith("https://") or tk.startswith("magnet:")) and not link:
             link = tk
         i += 1
-    return link, z, e, name, thumb, pd
+    return link, z, e, name, thumb, pd, pw
 
 
 def _c(name, short=None):
@@ -1889,7 +1913,8 @@ USAGE = {
     "New-Name": "<b>New Name</b>: -n\n\n/cmd link -n new name\nNote: Works for one file. Remove / replace / prefix / suffix still apply.",
     "Extract/Zip": (
         "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e (extract archives)\n/cmd link -z (zip the files)\n"
-        "/cmd link -e -z (extract and zip)\nNote: When both are added it will extract first and then zip."
+        "/cmd link -e -z (extract and zip)\n/cmd link -e password (password protected archive)\n"
+        "Note: When both are added it will extract first and then zip."
     ),
     "Thumb": (
         "<b>Thumbnail for current task</b>: -t\n\n/cmd link -t image-url\n"
@@ -1968,7 +1993,7 @@ async def launch(m, mode="leech", tokens=None):
         tokens = (m.text or "").split()[1:]
         if m.reply_to_message and (m.reply_to_message.text or m.reply_to_message.caption):
             tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
-    link, z, e, name, thumb, pd = parse(tokens)
+    link, z, e, name, thumb, pd, pw = parse(tokens)
     key = "mirror" if mode == "mirror" else "leech"
     if not link:
         return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
@@ -2011,6 +2036,7 @@ async def launch(m, mode="leech", tokens=None):
 
     S.bump_daily(uid)
     t = Task(m, link, z, e, name, thumb, dests, mode)
+    t.password = pw
     TASKS[t.id] = t
     started = "PixelDrain Mirror" if mode == "pd" else "Leech"
     try:
