@@ -10,6 +10,7 @@ uploader is used for that file, so an upload never fails just because of this op
 """
 import asyncio
 import contextlib
+import inspect
 import logging
 import math
 import os
@@ -23,10 +24,28 @@ from compat import StopTransmission, errors, raw, tg
 
 log = logging.getLogger("leechbot.fastupload")
 
+def _invoke_kw(session_cls):
+    """Fewer, shorter library retries per part (only when this library version supports it)."""
+    try:
+        params = inspect.signature(session_cls.invoke).parameters
+    except (TypeError, ValueError):
+        return {}
+    kw = {}
+    if "retries" in params:
+        kw["retries"] = 2
+    if "timeout" in params:
+        kw["timeout"] = 15
+    return kw
+
+
+INVOKE_KW = {}
+
 PART_SIZE = 512 * 1024
 BIG_FILE = 10 * 1024 * 1024
 MAX_FILE = 4000 * 1024 * 1024
 RETRIES = 5
+
+REQUEST_TIMEOUT = 45  # seconds for one part, including library retries
 
 STATS = {"fast": 0, "fallback": 0}
 INFLIGHT = {"sem": None}
@@ -102,6 +121,7 @@ def install(client):
     try:
         session_cls = import_module(f"{tg.__name__}.session").Session
         original = client.save_file
+        INVOKE_KW.update(_invoke_kw(session_cls))
     except Exception as e:  # noqa: BLE001
         log.warning("Fast uploader not installed (%r) - using library uploader", e)
         return False
@@ -185,7 +205,8 @@ async def _upload(client, session_cls, path, progress, progress_args):
             for attempt in range(1, RETRIES + 1):
                 try:
                     async with inflight():
-                        await session.invoke(rpc)
+                        # short timeout: a dead connection must free its slot fast, not hold it for minutes
+                        await asyncio.wait_for(session.invoke(rpc, **INVOKE_KW), REQUEST_TIMEOUT)
                     break
                 except errors.FloodWait as e:
                     await asyncio.sleep(min(getattr(e, "value", 1) + 1, 60))
