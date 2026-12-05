@@ -672,7 +672,9 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
     if rc != 0:
         log.warning("7z failed (rc=%s): %s", rc, " | ".join(lines[:8]) or text[-600:])
     msg = " | ".join(lines[:3]) if lines else re.sub(r"\s+", " ", text)[-200:]
-    if rc != 0 and re.search(r"password|encrypted", text, re.I):
+    if rc != 0 and re.search(r"Unsupported Method", text) and os.path.basename(cmd[0]) != "7zz":
+        msg = "This archive needs the newer 7-Zip (7zz), which is missing in this image. Rebuild the Docker image. " + msg
+    elif rc != 0 and re.search(r"Wrong password|Enter password|encrypted", text, re.I):
         msg = "The archive is password protected. Add the password: -e password (or -z password). " + msg
     return rc, msg
 
