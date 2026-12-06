@@ -16,7 +16,6 @@ import os
 import re
 import secrets
 import shutil
-import sys
 import time
 import urllib.parse
 from glob import glob
@@ -281,6 +280,7 @@ class Task:
         self.cover = None
         self.job = None
         self.password = None
+        self.extractor = "7z"
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain uphoster)
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
@@ -313,6 +313,10 @@ async def load_versions():
         "ffmpeg": (["ffmpeg", "-version"], r"ffmpeg version (\S+)"),
         "python": (["python3", "--version"], r"Python ([\d.]+)"),
     }
+    if UNRAR:
+        specs["unrar"] = ([UNRAR], r"UNRAR ([\d.]+)")
+    if BSDTAR:
+        specs["bsdtar"] = ([BSDTAR, "--version"], r"bsdtar ([\d.]+)")
     for key, (cmd, rx) in specs.items():
         try:
             _, out, err = await run(*cmd)
@@ -336,7 +340,9 @@ def engine_label(t):
     st = t.status
     if st.startswith("Download"):
         return f"yt-dlp v{VERSIONS.get('yt-dlp', 'N/A')}" if t.engine == "yt-dlp" else f"Aria2 v{VERSIONS.get('aria2', 'N/A')}"
-    if st.startswith(("Extract", "Archive")):
+    if st.startswith("Extract"):
+        return f"{t.extractor} v{VERSIONS.get(t.extractor, 'N/A')}"
+    if st.startswith("Archive"):
         return f"7z v{VERSIONS.get('7z', 'N/A')}"
     if st.startswith(("Metadata", "Split")):
         return f"ffmpeg v{VERSIONS.get('ffmpeg', 'N/A')}"
@@ -345,25 +351,40 @@ def engine_label(t):
     return LIB_LABEL
 
 
+def msg_link(t):
+    """Link to the command message when it was sent in a group (WZML-X shows it as [Link])."""
+    try:
+        if t.chat_id < 0 and getattr(t, "cmd", None) is not None:
+            return t.cmd.link or ""
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def render(t, n=None):
     pct = (t.done / t.total * 100) if t.total else 0
     elapsed = time.time() - t.start
     eta = ((t.total - t.done) / t.speed) if t.speed and t.total else 0
-    src = t.cmd_link or t.link or ""
-    link = f' <a href="{html.escape(src, quote=True)}">[Link]</a>' if src.startswith(("http://", "https://")) else ""
+    src = msg_link(t)
+    link = f' <i>[<a href="{html.escape(src, quote=True)}">Link</a>]</i>' if src else ""
     num = f"<b>{n}.</b> " if n else ""
+    status, count = t.status, ""
+    m = re.match(r"^(.*?) \((\d+)/(\d+)\)$", t.status)  # "Upload (2/5)" -> status + WZML-X style Count line
+    if m:
+        status, count = m.group(1), f"┠ <b>Count:</b> → <b>( {m.group(2)} / {m.group(3)} )</b>\n"
     return (
-        f"{num}<b><i>{html.escape(t.name or urllib.parse.urlparse(t.link).netloc or 'Starting...')}</i></b>\n"
-        f"<b>Task By</b> {t.mention} ( <code>#ID{t.uid}</code> ){link}\n"
-        f"┟ [{U.bar(pct)}] {pct:.2f}%\n"
-        f"┠ <b>Processed</b> → {U.hsize(t.done)} of {U.hsize(t.total)}\n"
-        f"┠ <b>Status</b> → {html.escape(t.status)}\n"
-        f"┠ <b>Speed</b> → {U.hsize(t.speed)}/s\n"
-        f"┠ <b>Time</b> → {U.htime(elapsed)} of {U.htime(elapsed + eta)} ( {U.htime(eta)} )\n"
-        f"┠ <b>Engine</b> → {engine_label(t)}\n"
-        f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #{'PixelDrain' if t.mode == 'pd' else 'Leech'}\n"
-        f"┖ <b>Stop</b> → /c{SUF}_{t.id}"
+        f"{num}<b><i>{html.escape(t.name or urllib.parse.urlparse(t.link).netloc or 'Starting...')}</i></b>\n\n"
+        f"<b>Task By {t.mention} </b> ( <code>#ID{t.uid}</code> ){link}\n"
+        f"┟ [{U.bar(pct)}] <i>{pct:.2f}%</i>\n"
+        f"┠ <b>Processed</b> → <i>{U.hsize(t.done)} of {U.hsize(t.total)}</i>\n"
+        f"{count}"
+        f"┠ <b>Status</b> → <b>{html.escape(status)}</b>\n"
+        f"┠ <b>Speed</b> → <i>{U.hsize(t.speed)}/s</i>\n"
+        f"┠ <b>Time</b> → <i>{U.htime(eta)} of {U.htime(elapsed + eta)} ( {U.htime(elapsed)} )</i>\n"
+        f"┠ <b>Engine</b> → <i>{engine_label(t)}</i>\n"
+        f"┠ <b>In Mode</b> → <i>#{html.escape(t.engine)}</i>\n"
+        f"┠ <b>Out Mode</b> → <i>#{'PixelDrain' if t.mode == 'pd' else 'Leech'}</i>\n"
+        f"<b>┖ Stop</b> → <i>/c{SUF}_{t.id}</i>"
     )
 
 
@@ -395,25 +416,68 @@ def chat_tasks(chat_id):
     )
 
 
+FILTERS = {"ALL": "All", "DL": "Download", "UP": "Upload", "AR": "Archive", "EX": "Extract", "SP": "Split", "FF": "Metadata"}
+VIEW = {}  # chat_id -> status filter key
+
+
+def status_footer(shown, page=None, pages=1):
+    os.makedirs(C.DOWNLOAD_DIR, exist_ok=True)
+    du = shutil.disk_usage(C.DOWNLOAD_DIR)
+    head = "⌬ <b><u>Bot Stats</u></b>\n"
+    if pages > 1:
+        head += f"<b>Page:</b> {page + 1}/{pages} | <b>Tasks:</b> {shown}\n"
+    return (
+        head
+        + f"┟ <b>CPU</b> → {psutil.cpu_percent()}% | <b>F</b> → {U.hsize(du.free)} [{du.free / du.total * 100:.1f}%]\n"
+        + f"┖ <b>RAM</b> → {psutil.virtual_memory().percent}% | <b>UP</b> → {U.htime(time.time() - BOOT)}"
+    )
+
+
 def status_view(chat_id, page):
     ts = chat_tasks(chat_id)
     if not ts:
+        VIEW.pop(chat_id, None)
         return None
-    pages = max(1, math.ceil(len(ts) / C.TASKS_PER_PAGE))
-    page = min(max(page, 0), pages - 1)
-    chunk = ts[page * C.TASKS_PER_PAGE : (page + 1) * C.TASKS_PER_PAGE]
-    text = "\n\n".join(render(t, page * C.TASKS_PER_PAGE + i) for i, t in enumerate(chunk, 1)) + "\n\n" + stats_block(len(ts))
-    if pages > 1:
-        rows = [
-            [
-                B("Prev", f"st|{chat_id}|{page - 1}", RED),
-                B(f"♻️ Refresh {page + 1}/{pages}", f"st|{chat_id}|{page}", BLUE),
-                B("Next", f"st|{chat_id}|{page + 1}", GREEN),
-            ]
-        ]
+    key = VIEW.get(chat_id, "ALL")
+    want = FILTERS[key]
+    shown = [t for t in ts if key == "ALL" or t.status.startswith(want)]
+    per = C.TASKS_PER_PAGE
+    pages = max(1, math.ceil(len(shown) / per))
+    page = page % pages  # << and >> wrap around like WZML-X
+    chunk = shown[page * per : (page + 1) * per]
+    if chunk:
+        text = "\n\n".join(render(t, page * per + i) for i, t in enumerate(chunk, 1)) + "\n\n"
     else:
-        rows = [[B("♻️ Refresh", f"st|{chat_id}|0", BLUE)]]
+        text = f"No Active {want} Tasks!\n\n"
+    text += status_footer(len(shown), page, pages)
+    header = [B("📜 TStats", f"st|{chat_id}|ov", BLUE)]
+    if len(shown) > per:
+        header += [B("<<", f"st|{chat_id}|{page - 1}", BLUE), B(">>", f"st|{chat_id}|{page + 1}", BLUE)]
+    header.append(B("♻️ Refresh", f"st|{chat_id}|{page}", BLUE))
+    rows = [header]
+    if key != "ALL" or len(ts) > 20:
+        flt = [B(label, f"st|{chat_id}|f|{k}", GREEN) for k, label in FILTERS.items() if k != key]
+        rows += [flt[i : i + 3] for i in range(0, len(flt), 3)]
     return text, rows, page
+
+
+def overview_text(chat_id):
+    ts = chat_tasks(chat_id)
+    n = lambda *p: sum(1 for t in ts if t.status.startswith(p))  # noqa: E731
+    dl = sum(t.speed for t in ts if t.status.startswith("Download"))
+    ul = sum(t.speed for t in ts if t.status.startswith("Upload"))
+    cap = limits.get("bot_tasks")
+    avail = max(cap - len(TASKS), 0) if cap else "∞"
+    return (
+        "㊂ <b>Tasks Overview</b> :\n\n"
+        f"┎ <b>Download:</b> {n('Download')} | <b>Upload:</b> {n('Upload')}\n"
+        f"┠ <b>Archive:</b> {n('Archive')} | <b>Extract:</b> {n('Extract')}\n"
+        f"┠ <b>Split:</b> {n('Split')} | <b>FFmpeg:</b> {n('Metadata', 'Screenshot')}\n"
+        f"┞ <b>Tasks:</b> {len(ts)} | <b>Avail:</b> {avail}\n"
+        "│\n"
+        f"┟ <b>Total Download Speed:</b> {U.hsize(dl)}/s\n"
+        f"┖ <b>Total Upload Speed:</b> {U.hsize(ul)}/s"
+    )
 
 
 async def ensure_status(chat_id, m):
@@ -762,6 +826,50 @@ def archive_sets(files):
     return sorted(firsts, key=natural_key), vols
 
 
+BSDTAR = shutil.which("bsdtar")  # libarchive: third engine, reads RAR5 too
+
+
+def extractor_chain(t, f, out, head):
+    """Engines to try, best first. RAR archives go to unrar first (the only tool that reads every RAR variant)."""
+    pw = t.password
+    seven = ("7z", [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", "-bse1", "-xr!@PaxHeader", *pw_arg(t)])
+    chain = []
+    if UNRAR:
+        chain.append(("unrar", [UNRAR, "x", "-y", "-or", f"-p{pw}" if pw else "-p-", f, out + os.sep]))
+    chain.append(seven)
+    if head.startswith(b"Rar!"):
+        chain.append(("7z", [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", "-trar", *pw_arg(t)]))
+    if BSDTAR:
+        os.makedirs(out, exist_ok=True)
+        chain.append(("bsdtar", [BSDTAR, "-xf", f, "-C", out, *(["--passphrase", pw] if pw else [])]))
+    return chain
+
+
+def _clear_new(out, before):
+    """Remove what a failed engine left behind so the next engine starts clean."""
+    if not os.path.isdir(out):
+        return
+    for name in set(os.listdir(out)) - before:
+        p = os.path.join(out, name)
+        shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.path.exists(p) and os.remove(p)
+
+
+async def run_extractors(t, f, out, head, size, base):
+    rc, tail = 1, ""
+    before = set(os.listdir(out)) if os.path.isdir(out) else set()
+    for name, cmd in extractor_chain(t, f, out, head):
+        t.extractor = name
+        t.done = base
+        rc, tail = await run_7z(t, cmd, size, base)
+        if rc == 0:
+            return rc, tail
+        log.warning("task %s: %s could not extract (%s)", t.id, name, tail[:200])
+        if re.search(r"password", tail, re.I) and not t.password:
+            return rc, tail  # no engine can open it without the password
+        _clear_new(out, before)
+    return rc, tail
+
+
 async def extract(t):
     t.status = "Extract"
     out = os.path.join(t.dir, "extracted")
@@ -786,27 +894,10 @@ async def extract(t):
             except OSError:
                 head = b""
             log.info("task %s: extracting %s (%s bytes, header %r)", t.id, os.path.basename(f), size, head)
-            rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", "-bse1", "-xr!@PaxHeader", *pw_arg(t)], size, base)
-            if rc != 0 and re.search(r"Cannot open|Can't open|not archive", tail, re.I):
-                try:
-                    with open(f, "rb") as fh:
-                        fh.seek(max(size - 32, 0))
-                        end = fh.read(32)
-                except OSError:
-                    end = b""
-                log.warning("task %s: cannot open archive; first bytes %s, last bytes %s", t.id, head.hex(), end.hex())
-                for alt in ("-trar5", "-trar"):  # force the format instead of auto-detecting it
-                    rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", alt, *pw_arg(t)], size, base)
-                    if rc == 0:
-                        break
-                if rc != 0 and UNRAR:
-                    log.info("task %s: trying unrar", t.id)
-                    rc, tail = await run_7z(
-                        t, [UNRAR, "x", "-y", "-or", f"-p{t.password}" if t.password else "-p-", f, out + os.sep], size, base
-                    )
+            rc, tail = await run_extractors(t, f, out, head, size, base)
             if rc != 0:
                 got = os.path.isdir(out) and any(os.scandir(out))
-                if re.search(r"Wrong password|password protected", tail, re.I):
+                if re.search(r"password", tail, re.I):
                     raise RuntimeError("Extract failed: " + tail)
                 # Like WZML-X: when the archive cannot be extracted, deliver what came out (or the archive itself)
                 log.warning("task %s: extract failed (%s) - %s", t.id, tail[:300],
@@ -2207,8 +2298,20 @@ async def status_cmd(_, m):
 
 @app.on_callback_query(filters.regex(r"^st\|"))
 async def status_cb(_, q):
-    _, chat, page = q.data.split("|")
-    chat_id, page = int(chat), int(page)
+    parts = q.data.split("|")
+    chat_id = int(parts[1])
+    st = STATUS.get(chat_id)
+    mine = bool(st and st["msg"].id == q.message.id)
+    if parts[2] == "ov":
+        await edit(q.message, overview_text(chat_id), [[B("Back", f"st|{chat_id}|{st['page'] if st else 0}", BLUE)]])
+        if mine:
+            st["until"] = time.time() + 60  # keep the overview on screen, the refresh loop must not replace it
+        return await q.answer()
+    page = 0
+    if parts[2] == "f":
+        VIEW[chat_id] = parts[3] if parts[3] in FILTERS else "ALL"
+    else:
+        page = int(parts[2])
     view = status_view(chat_id, page)
     if view is None:
         STATUS.pop(chat_id, None)
@@ -2219,9 +2322,8 @@ async def status_cb(_, q):
             pass
         return
     text, rows, page = view
-    st = STATUS.get(chat_id)
-    if st and st["msg"].id == q.message.id:
-        st.update(page=page, text=text)
+    if mine:
+        st.update(page=page, text=text, until=0)
     await edit(q.message, text, rows)
     await q.answer("Refreshed")
 

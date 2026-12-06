@@ -361,7 +361,7 @@ MENUS = {
         "<code>.| |0\nCinemas|\nHD|FullHD|1|1</code>",
     },
     "rename": {
-        "title": "Auto Rename Settings", "label": "Leech Auto Rename", "set": "Set Auto Rename", "back": "leech",
+        "title": "Auto Rename Settings", "label": "Auto Rename", "set": "Set Auto Rename", "back": "leech",
         "desc": "Rename every leeched file with a format built from the info found in the file name "
         "and in the file itself",
         "ask": f'☆ Send your Auto Rename format.\nGuide: <a href="{RENAME_GUIDE}">Click Here</a>',
@@ -489,6 +489,15 @@ LANGS = {
 }
 
 
+def T(label, on):
+    """Button label with a check mark when that setting is configured."""
+    return ("✅ " if on else "") + label
+
+
+def _set(s, *keys):
+    return any(s[k] != DEFAULT[k] for k in keys)
+
+
 def _tag(uid, user):
     return getattr(user, "mention", None) or str(uid)
 
@@ -507,8 +516,17 @@ def _main(uid, s, user):
         f"┖ <b>Telegram Lang</b> → {_e(lang)}"
     )
     rows = [
-        [B("Universal Settings", cb(uid, "go", "uni"), GREEN), B("Mirror Settings", cb(uid, "go", "mirror"), GREEN)],
-        [B("Leech Settings", cb(uid, "go", "leech"), GREEN)],
+        [
+            B(T("Universal Settings", _set(s, "ytopts", "mediainfo")), cb(uid, "go", "uni"), GREEN),
+            B(T("Mirror Settings", bool(s["pdkey"] or rclone_of(uid))), cb(uid, "go", "mirror"), GREEN),
+        ],
+        [
+            B(
+                T("Leech Settings", bool(thumb_of(uid)) or _set(s, "as_doc", "prefix", "suffix", "remove", "replace", "caption", "font", "rename", "shots", "split", "equal", "meta", "vmeta", "ameta", "smeta", "rmeta")),
+                cb(uid, "go", "leech"),
+                GREEN,
+            )
+        ],
     ]
     foot = []
     if has_changes(uid):
@@ -543,7 +561,7 @@ def _universal(uid, s, user):
     )
     rows = [
         [
-            B("YT-DLP Options", cb(uid, "go", "m_ytopts"), GREEN),
+            B(T("YT-DLP Options", bool(s["ytopts"])), cb(uid, "go", "m_ytopts"), GREEN),
             B(
                 "Disable MediaInfo" if s["mediainfo"] else "Enable MediaInfo",
                 cb(uid, "tog", "mediainfo", "uni"),
@@ -564,7 +582,10 @@ def _mirror(uid, s, user):
         f"┖ <b>PixelDrain Key</b> → {_val(s['pdkey'] or C.PIXELDRAIN_KEY, secret=True)}"
     )
     rows = [
-        [B("RClone", cb(uid, "go", "m_rclone"), GREEN), B("PixelDrain Tools", cb(uid, "go", "pixeldrain"), GREEN)],
+        [
+            B(T("RClone", bool(rclone_of(uid))), cb(uid, "go", "m_rclone"), GREEN),
+            B(T("PixelDrain Tools", bool(s["pdkey"])), cb(uid, "go", "pixeldrain"), GREEN),
+        ],
         _tail(uid, "main"),
     ]
     return text, rows
@@ -579,7 +600,7 @@ def _pixeldrain(uid, s, user):
         f"┖ <b>PixelDrain Key</b> → {_val(key, secret=True)}"
         + ("" if s["pdkey"] or not C.PIXELDRAIN_KEY else " <i>(owner's key)</i>")
     )
-    rows = [[B("PixelDrain Key", cb(uid, "go", "m_pdkey"), GREEN)], _tail(uid, "mirror")]
+    rows = [[B(T("PixelDrain Key", bool(s["pdkey"])), cb(uid, "go", "m_pdkey"), GREEN)], _tail(uid, "mirror")]
     return text, rows
 
 
@@ -600,15 +621,15 @@ def _leech(uid, s, user):
         f"┠ <b>Leech Replace</b> → {_val(s['replace'])}\n"
         f"┠ <b>Leech Caption</b> → {_val(s['caption'], 900)}\n"
         f"┠ <b>Caption Font</b> → {FONTS[s['font']][0]}\n"
-        f"┠ <b>Leech Auto Rename</b> → {_val(s['rename'])}\n"
+        f"┠ <b>Auto Rename</b> → {_val(s['rename'])}\n"
         f"┠ <b>Leech Metadata</b> → {'Remove All' if s['rmeta'] else _val(s['meta'])}\n"
         f"┖ <b>Screenshots</b> → {shots if shots else 'Disabled'}"
     )
     rows = [
-        [B("Thumbnail Settings", cb(uid, "go", "m_thumb"), GREEN)],
+        [B(T("Thumbnail Settings", bool(thumb_of(uid))), cb(uid, "go", "m_thumb"), GREEN)],
         [
             B("Send As Media" if s["as_doc"] else "Send As Document", cb(uid, "tog", "as_doc", "leech"), GREEN),
-            B("Leech Split Size", cb(uid, "go", "split"), GREEN),
+            B(T("Leech Split Size", bool(s["split"])), cb(uid, "go", "split"), GREEN),
         ],
         [
             B(
@@ -616,12 +637,24 @@ def _leech(uid, s, user):
                 cb(uid, "tog", "equal", "leech"),
                 RED if s["equal"] else GREEN,
             ),
-            B(f"Screenshot: {shots if shots else 'OFF'}", cb(uid, "cyc", "shots", "leech"), GREEN),
+            B(T(f"Screenshot: {shots if shots else 'OFF'}", bool(shots)), cb(uid, "cyc", "shots", "leech"), GREEN),
         ],
-        [B("Leech Prefix", cb(uid, "go", "m_prefix"), GREEN), B("Leech Suffix", cb(uid, "go", "m_suffix"), GREEN)],
-        [B("Leech Remove", cb(uid, "go", "m_remove"), GREEN), B("Leech Replace", cb(uid, "go", "m_replace"), GREEN)],
-        [B("Leech Caption", cb(uid, "go", "m_caption"), GREEN), B("Caption Font", cb(uid, "go", "font"), GREEN)],
-        [B("Leech Auto Rename", cb(uid, "go", "m_rename"), GREEN), B("Leech Metadata", cb(uid, "go", "meta"), GREEN)],
+        [
+            B(T("Leech Prefix", bool(s["prefix"])), cb(uid, "go", "m_prefix"), GREEN),
+            B(T("Leech Suffix", bool(s["suffix"])), cb(uid, "go", "m_suffix"), GREEN),
+        ],
+        [
+            B(T("Leech Remove", bool(s["remove"])), cb(uid, "go", "m_remove"), GREEN),
+            B(T("Leech Replace", bool(s["replace"])), cb(uid, "go", "m_replace"), GREEN),
+        ],
+        [
+            B(T("Leech Caption", bool(s["caption"])), cb(uid, "go", "m_caption"), GREEN),
+            B(T("Caption Font", s["font"] != DEFAULT["font"]), cb(uid, "go", "font"), GREEN),
+        ],
+        [
+            B(T("Auto Rename", bool(s["rename"])), cb(uid, "go", "m_rename"), GREEN),
+            B(T("Leech Metadata", _set(s, "meta", "vmeta", "ameta", "smeta", "rmeta")), cb(uid, "go", "meta"), GREEN),
+        ],
         _tail(uid, "main"),
     ]
     return text, rows
@@ -654,8 +687,14 @@ def _meta(uid, s, user):
         + ("\n\n<i>Remove Metadata is ON: every tag is stripped and the values above are ignored.</i>" if s["rmeta"] else "")
     )
     rows = [
-        [B("Metadata", cb(uid, "go", "m_meta"), GREEN), B("Video Metadata", cb(uid, "go", "m_vmeta"), GREEN)],
-        [B("Audio Metadata", cb(uid, "go", "m_ameta"), GREEN), B("Subtitle Metadata", cb(uid, "go", "m_smeta"), GREEN)],
+        [
+            B(T("Metadata", bool(s["meta"])), cb(uid, "go", "m_meta"), GREEN),
+            B(T("Video Metadata", bool(s["vmeta"])), cb(uid, "go", "m_vmeta"), GREEN),
+        ],
+        [
+            B(T("Audio Metadata", bool(s["ameta"])), cb(uid, "go", "m_ameta"), GREEN),
+            B(T("Subtitle Metadata", bool(s["smeta"])), cb(uid, "go", "m_smeta"), GREEN),
+        ],
         [
             B(
                 "Disable Remove Metadata" if s["rmeta"] else "Enable Remove Metadata",
