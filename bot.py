@@ -286,6 +286,7 @@ class Task:
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
         self.status = "Download"
         self.capnames = {}
+        self.fullnames = {}  # name on disk (cut for Telegram) -> full name, shown in /status
         self.owner = user.id == C.OWNER_ID
         self.engine = "-"
         self.name = guess_name(link, name)
@@ -848,6 +849,17 @@ def meta_args(text, name, spec=""):
     return args
 
 
+def shown(t, path):
+    """Name for the status message: the FULL name even when the file on disk was cut for Telegram."""
+    n = os.path.basename(path)
+    if n in t.fullnames:
+        return t.fullnames[n]
+    m = re.match(r"^(.*)(\.\d{3})$", n)  # split part: name.mkv.001
+    if m and m.group(1) in t.fullnames:
+        return t.fullnames[m.group(1)] + m.group(2)
+    return n
+
+
 def fit_names(t, files, limit):
     """Like WZML-X: a file name over 60 characters is cut to 64 (Telegram rewrites longer ones: spaces become
     underscores, [brackets] vanish). The caption keeps the FULL name."""
@@ -864,6 +876,7 @@ def fit_names(t, files, limit):
         os.rename(f, dst)
         new = os.path.basename(dst)
         t.capnames[new] = t.capnames.get(n) or html.escape(n)
+        t.fullnames[new] = t.fullnames.get(n, n)
         log.info("task %s: file name cut for Telegram: %r -> %r", t.id, n, new)
         out.append(dst)
     return out
@@ -923,7 +936,7 @@ async def split_big(path, limit, equal=False, t=None):
         chunk = math.ceil(size / math.ceil(size / limit))
     pattern = glob_escape(path) + ".[0-9][0-9][0-9]"
     if t:
-        t.status, t.name, t.total = "Split", os.path.basename(path), size
+        t.status, t.name, t.total = "Split", shown(t, path), size
         t.done = t.speed = t._c = 0
         t._t = time.time()
 
@@ -1404,7 +1417,7 @@ async def upload_all(t, files, s):
         async with sem:
             if t.cancel:
                 raise Cancelled
-            t.name = os.path.basename(f)
+            t.name = shown(t, f)
             res = await send_file(t, f, s, thumb, make_prog(i))
             part[i] = sizes[i]
             finished += 1
