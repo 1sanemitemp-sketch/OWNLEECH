@@ -671,7 +671,13 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
     lines = list(dict.fromkeys(l for l in lines if l))
     if rc != 0:
         log.warning("7z failed (rc=%s): %s", rc, " | ".join(lines[:8]) or text[-600:])
-    msg = " | ".join(lines[:3]) if lines else re.sub(r"\s+", " ", text)[-200:]
+    # the real reason is often on the line AFTER "ERROR: <path>" (e.g. "Is not archive", "Unexpected end of archive")
+    plain = [x.strip() for x in re.split(r"[\r\n]+", text) if x.strip()]
+    plain = [x for x in plain if not re.match(r"^\d{1,3}%", x) and not x.startswith(("7-Zip", "Scanning", "Extracting archive", "Path =", "Type ="))]
+    reason = " | ".join(plain[-6:])
+    if rc != 0:
+        log.warning("7z output (last lines): %s", " | ".join(plain[-12:]))
+    msg = reason if rc != 0 and (not lines or all(l.startswith("ERROR: /") for l in lines)) else (" | ".join(lines[:3]) if lines else re.sub(r"\s+", " ", text)[-200:])
     if rc != 0 and re.search(r"Unsupported Method", text) and os.path.basename(cmd[0]) != "7zz":
         msg = "This archive needs the newer 7-Zip (7zz), which is missing in this image. Rebuild the Docker image. " + msg
     elif rc != 0 and re.search(r"Wrong password|Enter password|encrypted", text, re.I):
@@ -708,6 +714,7 @@ def archive_sets(files):
 async def extract(t):
     t.status = "Extract"
     out = os.path.join(t.dir, "extracted")
+    rc = 0
     for _ in range(2):  # 2 passes handle .tar.gz
         archives, vols = archive_sets(list_files(t.dir))
         if not archives:
@@ -722,14 +729,31 @@ async def extract(t):
             size = os.path.getsize(f)
             t.name = os.path.basename(f)
             # -aou: a file that already exists is kept and the new one gets a numbered name
+            try:
+                with open(f, "rb") as fh:
+                    head = fh.read(8)
+            except OSError:
+                head = b""
+            log.info("task %s: extracting %s (%s bytes, header %r)", t.id, os.path.basename(f), size, head)
             rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", *pw_arg(t)], size, base)
             if rc != 0:
-                raise RuntimeError("Extract failed: " + tail)
+                got = os.path.isdir(out) and any(os.scandir(out))
+                if re.search(r"Wrong password|password protected", tail, re.I):
+                    raise RuntimeError("Extract failed: " + tail)
+                # Like WZML-X: when the archive cannot be extracted, deliver what came out (or the archive itself)
+                log.warning("task %s: extract failed (%s) - %s", t.id, tail[:300],
+                            "sending the files that were extracted" if got else "sending the original archive")
+                if not got:
+                    vols = set()  # keep the archive files, they are uploaded as they are
+                    archives = []
+                break
             base += size
             t.done = base
         for v in vols:
             if os.path.exists(v):
                 os.remove(v)
+        if rc != 0:
+            break
     return list_files(t.dir)
 
 
