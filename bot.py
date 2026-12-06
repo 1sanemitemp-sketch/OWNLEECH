@@ -138,7 +138,7 @@ PENDING = {}
 STATUS = {}  # chat_id -> {"msg", "page", "text", "until", "reply_to"}
 STATUS_LOCK = asyncio.Lock()
 BG = set()
-UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
+UA = {"User-Agent": "Wget/1.12"}  # same as WZML-X: some file hosts serve other content to browsers
 ARIA_PROC = None
 
 AUTH_DB = S.DATA / "auth.json"
@@ -452,9 +452,10 @@ async def start_aria():
         "--enable-rpc",
         f"--rpc-secret={C.ARIA_SECRET}",
         "--rpc-listen-port=6800",
-        "--max-connection-per-server=16",
-        "--split=16",
-        "--min-split-size=1M",
+        # same download settings as WZML-X (wzv3): its server-friendly split size and Wget user agent
+        "--max-connection-per-server=10",
+        "--split=10",
+        "--min-split-size=10M",
         "--max-concurrent-downloads=10",
         "--optimize-concurrent-downloads=true",
         "--max-overall-download-limit=0",
@@ -464,14 +465,20 @@ async def start_aria():
         "--auto-file-renaming=false",
         "--follow-torrent=false",
         "--check-certificate=false",
+        "--check-integrity=true",
+        "--continue=true",
+        "--reuse-uri=true",
+        "--http-accept-gzip=true",
+        "--content-disposition-default-utf8=true",
+        "--max-file-not-found=0",
         "--disk-cache=64M",
-        "--max-tries=5",
-        "--retry-wait=2",
+        "--max-tries=20",
+        "--retry-wait=5",
         "--connect-timeout=30",
-        "--timeout=60",
+        "--timeout=30",
         "--summary-interval=0",
         "--console-log-level=error",
-        "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "--user-agent=Wget/1.12",
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
     )
@@ -737,7 +744,7 @@ async def extract(t):
             except OSError:
                 head = b""
             log.info("task %s: extracting %s (%s bytes, header %r)", t.id, os.path.basename(f), size, head)
-            rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", *pw_arg(t)], size, base)
+            rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", "-bse1", "-xr!@PaxHeader", *pw_arg(t)], size, base)
             if rc != 0 and re.search(r"Cannot open|Can't open|not archive", tail, re.I):
                 try:
                     with open(f, "rb") as fh:
