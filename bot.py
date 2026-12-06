@@ -649,7 +649,8 @@ def ytdl_sync(t):
             t.total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             t.done = d.get("downloaded_bytes", 0)
             t.speed = d.get("speed") or 0
-            t.name = os.path.basename(d.get("filename", "")) or t.name
+            if not t.new_name:
+                t.name = os.path.basename(d.get("filename", "")) or t.name
             over_limit(t, t.total, "ytdlp")
 
     opts = {
@@ -886,7 +887,7 @@ async def extract(t):
             if t.cancel:
                 raise Cancelled
             size = os.path.getsize(f)
-            t.name = os.path.basename(f)
+            t.name = t.new_name or os.path.basename(f)  # -n: your name stays on screen
             # -aou: a file that already exists is kept and the new one gets a numbered name
             try:
                 with open(f, "rb") as fh:
@@ -2108,7 +2109,7 @@ def pick_dests(m, s):
     return [m.chat.id] if is_private(m) else [m.from_user.id]
 
 
-# ---- WZML-X style usage: main text + one button per argument
+# ---- WZML-X style usage: ONE shared help for /leech and /mirror (like COMMAND_USAGE["mirror"])
 USAGE_MAIN = (
     "<b>Send link along with command line or </b>\n\n"
     "/cmd link\n\n"
@@ -2116,37 +2117,49 @@ USAGE_MAIN = (
     "/cmd -n new name -e\n\n"
     "<b>NOTE:</b>\n"
     "1. Direct links and yt-dlp supported sites work. Torrents / magnets are not supported.\n"
-    "2. In a group the files always arrive in your bot PM."
+    "2. In a group the files always arrive in your bot PM.\n"
+    "3. Use <b>-pd</b> to upload to PixelDrain instead of Telegram."
 )
 USAGE = {
-    "New-Name": "<b>New Name</b>: -n\n\n/cmd link -n new name\nNote: Works for one file. Remove / replace / prefix / suffix still apply.",
+    "New-Name": (
+        "<b>New Name</b>: -n\n\n/cmd link -n new name\n/cmd link -e -n new name.zip\n"
+        "Note: Your name is used for the whole task (download, extract, zip, upload, status and caption). "
+        "Works for one file or one archive."
+    ),
     "Extract/Zip": (
-        "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e (extract archives)\n/cmd link -z (zip the files)\n"
-        "/cmd link -e -z (extract and zip)\n/cmd link -e password (password protected archive)\n"
-        "Note: When both are added it will extract first and then zip."
+        "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e password (extract password protected)\n"
+        "/cmd link -z password (zip password protected)\n/cmd link -z password -e (extract and zip password protected)\n"
+        "Note: When both extract and zip added with cmd it will extract first and then zip, so always extract first"
     ),
     "Thumb": (
         "<b>Thumbnail for current task</b>: -t\n\n/cmd link -t image-url\n"
         "Supports any direct image URL (jpg, png, webp ...). It is used for this task only and is never saved."
     ),
+    "PixelDrain": (
+        "<b>PixelDrain</b>: -pd\n\n/cmd link -pd\n"
+        "Uploads the file to PixelDrain with your API key (set it in /us). File names stay exactly as they are."
+    ),
+    "Leech-Type": (
+        "<b>Leech as Document/Media</b>\n\nSet it in /us -> Leech -> Upload type. "
+        "Document sends the file as it is, Media sends videos / audio / photos with a preview."
+    ),
+    "Split-Size": (
+        "<b>Split Size</b>\n\nFiles above the Telegram limit are split automatically "
+        "(2 GB, or 4 GB with a Premium session). Change the size in /us -> Leech -> Split size."
+    ),
+    "Metadata": (
+        "<b>Metadata</b>\n\nSet title / author / language ... in /us -> Leech -> Metadata. "
+        "It is written with an ffmpeg stream copy (no re-encode) to every video / audio file."
+    ),
 }
 
 
-USAGE_PD = "<b>PixelDrain</b>: -pd\n\n/cmd link -pd\nUploads the file to PixelDrain with your API key (set it in /us). File names stay exactly as they are."
-
-
-def usage_items(key):
-    items = dict(USAGE)
-    if key == "mirror":
-        items = {"PixelDrain": USAGE_PD, **items}
-    return items
+def usage_items(key=None):
+    return dict(USAGE)
 
 
 def usage_text(cmd, key="leech"):
-    text = USAGE_MAIN.replace("/cmd", cmd)
-    if key == "mirror":
-        text += "\n3. A destination is needed: add <code>-pd</code> for PixelDrain."
-    return text
+    return USAGE_MAIN.replace("/cmd", cmd)
 
 
 def usage_rows(cmd_key):
@@ -2182,6 +2195,14 @@ async def usage_cb(_, q):
         await close_with_command(q)
         return await q.answer()
     cmd = f"/{'mirror' if key == 'mirror' else 'leech'}{SUF}"
+    try:
+        await _usage_cb(q, key, name, cmd)
+    except errors.MessageIdInvalid:
+        pass
+    await q.answer()
+
+
+async def _usage_cb(q, key, name, cmd):
     if name == "back":
         await edit(q.message, usage_text(cmd, key), usage_rows(key))
     elif name in usage_items(key):
@@ -2189,7 +2210,6 @@ async def usage_cb(_, q):
             q.message, usage_items(key)[name].replace("/cmd", cmd),
             [[B("Back", f"hp|{key}|back", RED), B("Close", "hp|x|close", RED)]],
         )
-    await q.answer()
 
 
 async def launch(m, mode="leech", tokens=None):
@@ -2592,6 +2612,13 @@ async def expire_prompt(uid, p):
 
 @app.on_callback_query(filters.regex(r"^us\|"))
 async def us_cb(_, q):
+    try:
+        await _us_cb(_, q)
+    except errors.MessageIdInvalid:  # an old /us message was tapped: nothing to edit
+        await q.answer()
+
+
+async def _us_cb(_, q):
     p = q.data.split("|")
     try:
         uid = int(p[1])
