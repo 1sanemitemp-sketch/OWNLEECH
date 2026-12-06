@@ -516,7 +516,7 @@ async def dl_aria(t, real_name=None):
             except Exception:  # noqa: BLE001
                 pass
             raise
-        if st.get("files") and st["files"][0].get("path"):
+        if not t.new_name and st.get("files") and st["files"][0].get("path"):  # -n: keep YOUR name on screen
             t.name = os.path.basename(st["files"][0]["path"])
         s = st["status"]
         if s == "complete":
@@ -639,7 +639,8 @@ def pw_arg(t):
 
 
 SEVENZ = shutil.which("7zz") or "7z"  # official 7-Zip (full RAR5 support) when the image has it
-log.info("Archive tool: %s", SEVENZ)
+UNRAR = shutil.which("unrar")  # optional second engine for RAR archives 7-Zip cannot open
+log.info("Archive tool: %s (unrar: %s)", SEVENZ, UNRAR or "not installed")
 
 
 async def run_7z(t, cmd, size, base=0, cwd=None):
@@ -737,6 +738,23 @@ async def extract(t):
                 head = b""
             log.info("task %s: extracting %s (%s bytes, header %r)", t.id, os.path.basename(f), size, head)
             rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", *pw_arg(t)], size, base)
+            if rc != 0 and re.search(r"Cannot open|Can't open|not archive", tail, re.I):
+                try:
+                    with open(f, "rb") as fh:
+                        fh.seek(max(size - 32, 0))
+                        end = fh.read(32)
+                except OSError:
+                    end = b""
+                log.warning("task %s: cannot open archive; first bytes %s, last bytes %s", t.id, head.hex(), end.hex())
+                for alt in ("-trar5", "-trar"):  # force the format instead of auto-detecting it
+                    rc, tail = await run_7z(t, [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", alt, *pw_arg(t)], size, base)
+                    if rc == 0:
+                        break
+                if rc != 0 and UNRAR:
+                    log.info("task %s: trying unrar", t.id)
+                    rc, tail = await run_7z(
+                        t, [UNRAR, "x", "-y", "-or", f"-p{t.password}" if t.password else "-p-", f, out + os.sep], size, base
+                    )
             if rc != 0:
                 got = os.path.isdir(out) and any(os.scandir(out))
                 if re.search(r"Wrong password|password protected", tail, re.I):
