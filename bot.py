@@ -303,6 +303,48 @@ class Task:
 
 
 # ------------------------------------------------------------------ status (WZML-X style)
+VERSIONS = {}  # real versions of the tools in use, read once at start-up (like WZML-X "eng_versions")
+
+
+async def load_versions():
+    specs = {
+        "aria2": (["aria2c", "--version"], r"aria2 version ([\d.]+)"),
+        "7z": ([SEVENZ, "i"], r"7-Zip (?:\(\w\) |\[\d+\] )?([\d.]+)"),
+        "ffmpeg": (["ffmpeg", "-version"], r"ffmpeg version (\S+)"),
+        "python": (["python3", "--version"], r"Python ([\d.]+)"),
+    }
+    for key, (cmd, rx) in specs.items():
+        try:
+            _, out, err = await run(*cmd)
+            m = re.search(rx, out + err)
+            VERSIONS[key] = m.group(1) if m else "N/A"
+        except Exception:  # noqa: BLE001
+            VERSIONS[key] = "N/A"
+    try:
+        VERSIONS["yt-dlp"] = yt_dlp.version.__version__
+    except Exception:  # noqa: BLE001
+        VERSIONS["yt-dlp"] = "N/A"
+    try:
+        VERSIONS["aiohttp"] = aiohttp.__version__
+    except Exception:  # noqa: BLE001
+        VERSIONS["aiohttp"] = "N/A"
+    log.info("Engines: %s", ", ".join(f"{k} {v}" for k, v in VERSIONS.items()))
+
+
+def engine_label(t):
+    """Engine of the stage the task is in right now, with its real version (WZML-X: Aria2 / 7z / ffmpeg / WzPyro)."""
+    st = t.status
+    if st.startswith("Download"):
+        return f"yt-dlp v{VERSIONS.get('yt-dlp', 'N/A')}" if t.engine == "yt-dlp" else f"Aria2 v{VERSIONS.get('aria2', 'N/A')}"
+    if st.startswith(("Extract", "Archive")):
+        return f"7z v{VERSIONS.get('7z', 'N/A')}"
+    if st.startswith(("Metadata", "Split")):
+        return f"ffmpeg v{VERSIONS.get('ffmpeg', 'N/A')}"
+    if t.mode == "pd" and st.startswith("Upload"):
+        return "Uphoster"
+    return LIB_LABEL
+
+
 def render(t, n=None):
     pct = (t.done / t.total * 100) if t.total else 0
     elapsed = time.time() - t.start
@@ -318,7 +360,7 @@ def render(t, n=None):
         f"┠ <b>Status</b> → {html.escape(t.status)}\n"
         f"┠ <b>Speed</b> → {U.hsize(t.speed)}/s\n"
         f"┠ <b>Time</b> → {U.htime(elapsed)} of {U.htime(elapsed + eta)} ( {U.htime(eta)} )\n"
-        f"┠ <b>Engine</b> → {LIB_LABEL}\n"
+        f"┠ <b>Engine</b> → {engine_label(t)}\n"
         f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
         f"┠ <b>Out Mode</b> → #{'PixelDrain' if t.mode == 'pd' else 'Leech'}\n"
         f"┖ <b>Stop</b> → /c{SUF}_{t.id}"
@@ -1845,6 +1887,16 @@ def uploader_line():
     )
 
 
+def pkgs_text():
+    v = VERSIONS
+    rows = [
+        ("python", v.get("python")), ("aria2", v.get("aria2")), ("yt-dlp", v.get("yt-dlp")), ("ffmpeg", v.get("ffmpeg")),
+        ("7z", v.get("7z")), ("Aiohttp", v.get("aiohttp")), ("WzPyro", LIB_LABEL.split(" v")[-1]),
+    ]
+    body = "\n".join(f"{'┟' if i == 0 else '┖' if i == len(rows) - 1 else '┠'} <b>{k}:</b> v{x or 'N/A'}" for i, (k, x) in enumerate(rows))
+    return "⌬ <b><i>Packages Statistics :</i></b>\n│\n" + body
+
+
 STATS_HOME = "<b><i>⌬ Bot &amp; OS Statistics!</i></b>"
 
 
@@ -1852,8 +1904,8 @@ def stats_rows(view):
     if view == "main":
         return [
             [B("Bot Stats", "sx|bot", GREEN), B("OS Stats", "sx|os", GREEN)],
-            [B("Repo Stats", "sx|repo", GREEN), B("Bot Limits", "sx|limits", GREEN)],
-            [B("Close", "sx|close", RED)],
+            [B("Repo Stats", "sx|repo", GREEN), B("Pkgs Stats", "sx|pkgs", GREEN)],
+            [B("Task Limits", "sx|limits", GREEN), B("Close", "sx|close", RED)],
         ]
     return [[B("Back", "sx|main", RED), B("Close", "sx|close", RED)]]
 
@@ -1881,6 +1933,8 @@ async def stats_cb(_, q):
         text = statsui.os_stats()
     elif view == "repo":
         text = await statsui.repo_stats(SESSION)
+    elif view == "pkgs":
+        text = pkgs_text()
     elif view == "limits":
         text = statsui.limits_text(len(TASKS))
     else:
@@ -2234,23 +2288,78 @@ async def cancel_msg(_, m):
     await cancel_reply(m, await do_cancel(m.from_user.id, m.matches[0].group(1)))
 
 
+CA_KINDS = [
+    ("Downloading", "Download"), ("Uploading", "Upload"), ("Extracting", "Extract"), ("Archiving", "Archive"),
+    ("Splitting", "Split"), ("Metadata", "Metadata"), ("All", "All"),
+]
+
+
+def ca_scope(uid):
+    return [t for t in TASKS.values() if uid == C.OWNER_ID or t.uid == uid]
+
+
+def ca_menu(uid):
+    rows, row = [], []
+    for label, key in CA_KINDS:
+        row.append(B(label, f"ca|ms|{key}|{uid}", GREEN if key == "All" else BLUE))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([B("Close", f"ca|close|x|{uid}", RED)])
+    return rows
+
+
 @app.on_message(filters.command(cmds("cancelall", "ca")))
 async def cancelall_cmd(_, m):
     if not m.from_user or not authorized(m):
         return
-    uid = m.from_user.id
-    n = 0
-    for t in list(TASKS.values()):
-        if uid == C.OWNER_ID or t.uid == uid:
-            n += 1
-            await hard_cancel(t)
-    if n:
+    if not ca_scope(m.from_user.id):
+        return await reply(m, "<b>No active tasks!</b>")
+    await reply(m, "<b>Choose tasks to cancel!</b>", ca_menu(m.from_user.id))
+
+
+@app.on_callback_query(filters.regex(r"^ca\|"))
+async def cancelall_cb(_, q):
+    _, action, key, uid = q.data.split("|")
+    uid = int(uid)
+    if q.from_user.id not in (uid, C.OWNER_ID):
+        return await q.answer("Not Yours!", show_alert=True)
+    if action == "close":
+        await q.answer()
+        for msg in (q.message.reply_to_message, q.message):
+            try:
+                if msg:
+                    await msg.delete()
+            except Exception:  # noqa: BLE001
+                pass
+        return
+    if action == "back":
+        await q.answer()
+        return await edit(q.message, "<b>Choose tasks to cancel!</b>", ca_menu(uid))
+    if action == "ms":
+        await q.answer()
+        label = next((a for a, b in CA_KINDS if b == key), key)
+        rows = [
+            [B("Yes!", f"ca|yes|{key}|{uid}", GREEN)],
+            [B("Back", f"ca|back|x|{uid}", BLUE), B("Close", f"ca|close|x|{uid}", RED)],
+        ]
+        return await edit(q.message, f"<b>Are you sure you want to cancel all {label} tasks?</b>", rows)
+    # yes: stop every matching task right now
+    matches = [t for t in ca_scope(uid) if key == "All" or t.status.startswith(key)]
+    if not matches:
+        await q.answer(f"No matching tasks for {key}!", show_alert=True)
+        return await edit(q.message, "<b>Choose tasks to cancel!</b>", ca_menu(uid))
+    await q.answer(f"Cancelling {len(matches)} task(s)...")
+    for t in matches:
+        await hard_cancel(t)
+    for msg in (q.message.reply_to_message, q.message):
         try:
-            await m.delete()
+            if msg:
+                await msg.delete()
         except Exception:  # noqa: BLE001
             pass
-    else:
-        await reply(m, "No running tasks to cancel.")
 
 
 # ------------------------------------------------------------------ handlers: authorization
@@ -2550,6 +2659,7 @@ async def main():
         except Exception as e:  # noqa: BLE001
             log.error("STRING_SESSION could not start (%r) - staying on the 2GB bot limit", e)
             USER = None
+    await load_versions()
     await init_styles(app)
     fastupload.install(app)
     await setup_commands()
