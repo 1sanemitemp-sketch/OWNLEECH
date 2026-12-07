@@ -292,12 +292,8 @@ class Task:
         self.link = link
         self.zip = z
         self.extract = e
-        # -n {name}{extension}: a template with {placeholders} is an Auto Rename format for THIS task only
-        # (like -t for the thumbnail); a plain -n value is the exact new name.
-        self.rename_tpl = ""
-        if name and re.search(r"\{\w+\}", name):
-            self.rename_tpl, name = name, None
-        self.new_name = name
+        self.rename_tpl = ""  # -ar: Auto Rename format for THIS task only (like -t for the thumbnail)
+        self.new_name = name  # -n: the exact new name
         self.thumb_link = thumb_link
         self.thumb = None
         self.cover = None
@@ -968,7 +964,10 @@ async def make_zip(t, files):
 
 def rename_one(t, f):
     ext = os.path.splitext(f)[1]
-    n = t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext
+    given = t.new_name
+    if t.extract and os.path.splitext(given)[1].lower() in (".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2"):
+        given = os.path.splitext(given)[0]  # -n name.zip names the archive, the extracted file keeps its own type
+    n = given if os.path.splitext(given)[1] else given + ext
     new = os.path.join(os.path.dirname(f), U.safe_filename(n))
     if new != f:
         os.rename(f, new)
@@ -1768,7 +1767,7 @@ async def run_task(t):
             files = await make_zip(t, files)
         elif t.new_name and len(files) == 1:
             files = [rename_one(t, files[0])]
-        files = await smart_names(t, files, s, auto=not t.new_name)  # a plain -n name is final
+        files = await smart_names(t, files, s, auto=bool(t.rename_tpl) or not t.new_name)  # -n alone is final, -ar always applies
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
         if t.mode != "pd":
@@ -1812,13 +1811,13 @@ async def run_task(t):
 
 
 # ------------------------------------------------------------------ command parsing
-FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd"}
+FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar"}
 
 
 def parse(tokens):
     link = None
     z = e = pd = False
-    name = thumb = pw = None
+    name = thumb = pw = ar = None
     i = 0
 
     def password_after(i):
@@ -1848,13 +1847,21 @@ def parse(tokens):
                 i += 1
             name = U.safe_filename(" ".join(parts)) if parts else None
             continue
+        elif tk == "-ar":
+            parts = []
+            i += 1
+            while i < len(tokens) and tokens[i] not in FLAGS:
+                parts.append(tokens[i])
+                i += 1
+            ar = " ".join(parts) or None
+            continue
         elif tk == "-t":
             i += 1
             thumb = tokens[i] if i < len(tokens) else None
         elif (tk.startswith("http://") or tk.startswith("https://") or tk.startswith("magnet:")) and not link:
             link = tk
         i += 1
-    return link, z, e, name, thumb, pd, pw
+    return link, z, e, name, thumb, pd, pw, ar
 
 
 def _c(name, short=None):
@@ -2317,10 +2324,12 @@ USAGE = {
         "Works for one file or one archive."
     ),
     "Auto-Rename": (
-        "<b>Auto Rename for this task</b>: -n with {placeholders}\n\n"
-        "/cmd link -e -t thumb-link -n {name} {season}{episode} [{resolution}]{extension}\n\n"
+        "<b>Auto Rename for this task</b>: -ar\n\n"
+        "/cmd link -e -t thumb-link -ar {name} {season}{episode} [{resolution}]{extension}\n"
+        "/cmd link -e -ar {name}{extension} -n name.zip\n\n"
         "Like -t for the thumbnail, the format is used for the current task only, your saved Auto Rename in "
-        "/us is not changed and not needed. It is applied to every file (also after -e / -z).\n"
+        "/us is not changed and not needed. It is applied to every file (also after -e / -z). "
+        "-n stays the plain new name (the archive / file name), -ar renames the final files.\n"
         "Placeholders: {name} {year} {season} {episode} {audio} {quality} {resolution} {ott} {languages} "
         "{subtitles} {shortlang} {shortsub} {lib} {duration} {extension} {raw_name} {file_name}"
     ),
@@ -2434,7 +2443,7 @@ async def launch(m, mode="leech", tokens=None):
         if sent is not None:
             spawn(auto_delete(sent, 90))
         return
-    link, z, e, name, thumb, pd, pw = parse(tokens)
+    link, z, e, name, thumb, pd, pw, ar = parse(tokens)
     key = "mirror" if mode == "mirror" else "leech"
     if not link:
         return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
@@ -2473,6 +2482,7 @@ async def launch(m, mode="leech", tokens=None):
 
     S.bump_daily(uid)
     t = Task(m, link, z, e, name, thumb, dests, mode)
+    t.rename_tpl = ar or ""
     t.password = pw
     TASKS[t.id] = t
     started = "PixelDrain Mirror" if mode == "pd" else "Leech"
