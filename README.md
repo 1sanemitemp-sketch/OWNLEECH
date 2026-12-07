@@ -30,7 +30,7 @@ Every other command does nothing for users who are not authorized. Authorized us
 
 ## Upload queue
 `UPLOAD_QUEUE` (default `1`, `0` = off) is how many tasks of ONE user may upload at the same time. Extra tasks still
-download / extract / zip / split at once, then wait in line and upload one after another, first come first served
+download / extract / zip / split at once, then wait in line and upload one after another in the order they were sent (task 1, 2, 3 ...)
 (status shows `Queued Upload (#2 in line)`). `OWNER_UPLOAD_QUEUE=false` lets the owner skip the queue. Both can be
 changed live in `/botsettings` (Upload Queue, Owner Queue). `TASK_MSG_DELETE` (default `60`, `0` = keep) deletes the
 "Task Started" PM after that many seconds (button: Task Msg Delete).

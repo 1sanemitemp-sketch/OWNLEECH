@@ -1,2 +1,2 @@
 """Bot version. statsui reads this file from your GitHub repo to say if an update exists."""
-__version__ = "v1.11.4"
+__version__ = "v1.11.5"

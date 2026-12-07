@@ -6,6 +6,7 @@ caption fonts, group leech with delivery to the user's PM, auto command menu.
 """
 import asyncio
 import html
+import itertools
 import inspect
 import io
 import json
@@ -270,10 +271,15 @@ def guess_name(link, new_name=None):
     return base if os.path.splitext(base)[1] else ""
 
 
+TASK_SEQ = itertools.count(1)
+
+
 class Task:
     def __init__(self, m, link, z, e, name, thumb_link, dests, mode="leech"):
         user = m.from_user
         self.id = secrets.token_hex(4)
+        self.seq = next(TASK_SEQ)  # order the tasks were sent in (upload queue)
+        self.finished = False
         self.uid = user.id
         self.mention = user.mention
         self.cmd = m
@@ -1674,86 +1680,41 @@ def stop_block(t, title, reason):
     )
 
 
-# ---- Upload queue: per user, first come first served. Download / extract / zip / split run at once,
-# only the upload waits for its turn (limit = Upload Queue, 0 = off).
-UP_RUN = {}  # uid -> uploads running
-UP_WAIT = {}  # uid -> [future, ...] in arrival order
-
-
+# ---- Upload queue: per user, in the order the tasks were SENT (task 1, then 2, then 3 ...).
+# Download / extract / zip / split of all tasks run at once, only the upload waits for its turn:
+# a task may upload when fewer than `Upload Queue` earlier tasks of the same user are still alive.
+# (limit 0 = queue off). Finished, failed and cancelled tasks leave the line by themselves.
 def up_limit(uid):
     if uid == C.OWNER_ID and not limits.get("owner_queue"):
         return 0
     return limits.get("queue")
 
 
-def up_pump(uid):
-    lim = up_limit(uid)
-    waiting = UP_WAIT.get(uid, [])
-    while waiting and (not lim or UP_RUN.get(uid, 0) < lim):
-        fut = waiting.pop(0)
-        if not fut.done():
-            UP_RUN[uid] = UP_RUN.get(uid, 0) + 1
-            fut.set_result(True)
-    if not waiting:
-        UP_WAIT.pop(uid, None)
+def up_ahead(t):
+    """How many earlier tasks of the same user are still alive (not finished)."""
+    return sum(1 for x in TASKS.values() if x.uid == t.uid and x.seq < t.seq and not x.finished)
 
 
 def up_poke():
-    """The owner changed a queue setting: let waiting tasks re-check right away."""
-    for uid in list(UP_WAIT):
-        up_pump(uid)
-
-
-def queue_position(t):
-    """1-based place of the task in its user's upload line (0 when it is not waiting)."""
-    fut = getattr(t, "up_fut", None)
-    waiting = UP_WAIT.get(t.uid, [])
-    return waiting.index(fut) + 1 if fut in waiting else 0
-
-
-async def up_wait(t):
-    """Wait for the upload turn of this task. Always pair with up_release()."""
-    if getattr(t, "up_held", False):
-        return
-    fut = asyncio.get_running_loop().create_future()
-    t.up_fut = fut
-    UP_WAIT.setdefault(t.uid, []).append(fut)
-    up_pump(t.uid)
-    try:
-        while not fut.done():
-            if t.cancel:
-                raise Cancelled
-            n = queue_position(t)
-            if n:
-                t.status, t.speed = "Queued Upload", 0
-                t.queue_pos = n
-            try:
-                await asyncio.wait_for(asyncio.shield(fut), 1)
-            except asyncio.TimeoutError:
-                pass
-        if t.cancel:
-            raise Cancelled
-    except BaseException:
-        if fut.done() and not fut.cancelled():  # the turn was granted right now: give it back
-            t.up_held = True
-            up_release(t)
-        else:
-            fut.cancel()
-            lst = UP_WAIT.get(t.uid, [])
-            if fut in lst:
-                lst.remove(fut)
-        raise
-    t.up_held = True
-    t.queue_pos = 0
+    """Settings changed: nothing to do, waiting tasks re-read the limit every second."""
 
 
 def up_release(t):
-    if getattr(t, "up_held", False):
-        t.up_held = False
-        UP_RUN[t.uid] = max(UP_RUN.get(t.uid, 1) - 1, 0)
-        if not UP_RUN[t.uid]:
-            UP_RUN.pop(t.uid, None)
-        up_pump(t.uid)
+    """Nothing to give back: the line is computed from the live tasks."""
+
+
+async def up_wait(t):
+    """Wait for the upload turn of this task."""
+    while True:
+        lim = up_limit(t.uid)
+        ahead = up_ahead(t) if lim else 0
+        if not lim or ahead < lim:
+            t.queue_pos = 0
+            return
+        if t.cancel:
+            raise Cancelled
+        t.status, t.speed, t.queue_pos = "Queued Upload", 0, ahead - lim + 1
+        await asyncio.sleep(1)
 
 
 def stage_word(t):
