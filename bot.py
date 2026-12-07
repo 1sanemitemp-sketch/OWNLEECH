@@ -713,6 +713,8 @@ def header_name(cd):
         if not m:
             return None
         name = m.group(1).strip().strip('"')
+        if re.search(r"%[0-9A-Fa-f]{2}", name):  # some servers send the name URL-encoded (%5B = [, %20 = space)
+            name = urllib.parse.unquote(name)
         try:  # servers often send UTF-8 bytes as latin-1 text
             name = name.encode("latin-1").decode("utf-8")
         except (UnicodeEncodeError, UnicodeDecodeError):
@@ -1042,20 +1044,8 @@ def shown(t, path):
     return n
 
 
-EP_TAIL = re.compile(r"(?:S\d{1,3}E\d{1,4}|(?<![A-Za-z])E\d{2,4}|\b\d{1,2}x\d{2,3}\b)", re.I)
-
-
 def cut_name(stem, ext, room):
-    """Cut ``stem`` to ``room`` characters. The episode part (S01E05 [1080p] ...) is kept, the title is shortened,
-    so every episode keeps its own name."""
-    if len(stem) <= room:
-        return stem
-    m = EP_TAIL.search(stem)
-    if m and m.start() > 0:
-        tail = stem[m.start():]
-        head_room = room - len(tail) - 1
-        if head_room >= 8:
-            return stem[:head_room].rstrip(" ._-([") + " " + tail
+    """Cut the name from the END (the extension stays), like WZML-X: name[:64 - len(ext)]."""
     return stem[:room].rstrip(" ._-([")
 
 
@@ -2522,6 +2512,13 @@ async def status_cmd(_, m):
 
 @app.on_callback_query(filters.regex(r"^st\|"))
 async def status_cb(_, q):
+    try:
+        await _status_cb(_, q)
+    except errors.MessageIdInvalid:  # an old status message was tapped
+        await q.answer()
+
+
+async def _status_cb(_, q):
     parts = q.data.split("|")
     chat_id = int(parts[1])
     st = STATUS.get(chat_id)

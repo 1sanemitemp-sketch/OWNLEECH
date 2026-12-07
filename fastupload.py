@@ -226,6 +226,7 @@ async def _upload(client, session_cls, path, progress, progress_args):
                 await report()
 
     workers = []
+    drained = False
     pool = await POOL.acquire(client, session_cls, n_sessions)
     try:
         workers = [loop.create_task(worker(s)) for s in pool for _ in range(C.UPLOAD_WORKERS)]
@@ -241,10 +242,15 @@ async def _upload(client, session_cls, path, progress, progress_args):
                     file_id=file_id, file_part=part, file_total_parts=total_parts, bytes=chunk
                 )
                 await queue.put((rpc, len(chunk)))
-    finally:
         for _ in workers:
             await queue.put(None)
-        if workers:
+        await asyncio.gather(*workers, return_exceptions=True)
+        drained = True
+    finally:
+        if not drained:  # cancelled / crashed: stop the workers right now, none may stay behind
+            abort.set()
+            for w in workers:
+                w.cancel()
             await asyncio.gather(*workers, return_exceptions=True)
         await POOL.release()
 
