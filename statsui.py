@@ -109,7 +109,9 @@ def limits_text(running_total=0):
         f"├ <b>YT-DLP Limit</b> : {limits.text('ytdlp')}\n"
         f"├ <b>Leech Limit</b> : {limits.text('leech')}\n"
         f"├ <b>Daily Tasks</b> : {limits.text('daily')}\n"
-        f"└ <b>Parallel Uploads</b> : {limits.text('parallel')}\n\n"
+        f"├ <b>Parallel Uploads</b> : {limits.text('parallel')}\n"
+        f"├ <b>Upload Queue</b> : {limits.text('queue')}\n"
+        f"└ <b>Owner Queue</b> : {limits.text('owner_queue')}\n\n"
         f"┌ <b>User Parallel Tasks</b> : {limits.text('user_tasks')}\n"
         f"└ <b>Bot Parallel Tasks</b> : {limits.text('bot_tasks')} (running {running_total})"
     )

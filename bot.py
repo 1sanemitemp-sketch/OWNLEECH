@@ -378,7 +378,9 @@ def render(t, n=None):
         f"┟ [{U.bar(pct)}] <i>{pct:.2f}%</i>\n"
         f"┠ <b>Processed</b> → <i>{U.hsize(t.done)} of {U.hsize(t.total)}</i>\n"
         f"{count}"
-        f"┠ <b>Status</b> → <b>{html.escape(status)}</b>\n"
+        f"┠ <b>Status</b> → <b>{html.escape(status)}</b>"
+        + (f" <i>(#{t.queue_pos} in line)</i>" if status.startswith("Queued") and getattr(t, "queue_pos", 0) else "")
+        + "\n"
         f"┠ <b>Speed</b> → <i>{U.hsize(t.speed)}/s</i>\n"
         f"┠ <b>Time</b> → <i>{U.htime(eta)} of {U.htime(elapsed + eta)} ( {U.htime(elapsed)} )</i>\n"
         f"┠ <b>Engine</b> → <i>{engine_label(t)}</i>\n"
@@ -1660,7 +1662,91 @@ def stop_block(t, title, reason):
     )
 
 
+# ---- Upload queue: per user, first come first served. Download / extract / zip / split run at once,
+# only the upload waits for its turn (limit = Upload Queue, 0 = off).
+UP_RUN = {}  # uid -> uploads running
+UP_WAIT = {}  # uid -> [future, ...] in arrival order
+
+
+def up_limit(uid):
+    if uid == C.OWNER_ID and not limits.get("owner_queue"):
+        return 0
+    return limits.get("queue")
+
+
+def up_pump(uid):
+    lim = up_limit(uid)
+    waiting = UP_WAIT.get(uid, [])
+    while waiting and (not lim or UP_RUN.get(uid, 0) < lim):
+        fut = waiting.pop(0)
+        if not fut.done():
+            UP_RUN[uid] = UP_RUN.get(uid, 0) + 1
+            fut.set_result(True)
+    if not waiting:
+        UP_WAIT.pop(uid, None)
+
+
+def up_poke():
+    """The owner changed a queue setting: let waiting tasks re-check right away."""
+    for uid in list(UP_WAIT):
+        up_pump(uid)
+
+
+def queue_position(t):
+    """1-based place of the task in its user's upload line (0 when it is not waiting)."""
+    fut = getattr(t, "up_fut", None)
+    waiting = UP_WAIT.get(t.uid, [])
+    return waiting.index(fut) + 1 if fut in waiting else 0
+
+
+async def up_wait(t):
+    """Wait for the upload turn of this task. Always pair with up_release()."""
+    if getattr(t, "up_held", False):
+        return
+    fut = asyncio.get_running_loop().create_future()
+    t.up_fut = fut
+    UP_WAIT.setdefault(t.uid, []).append(fut)
+    up_pump(t.uid)
+    try:
+        while not fut.done():
+            if t.cancel:
+                raise Cancelled
+            n = queue_position(t)
+            if n:
+                t.status, t.speed = "Queued Upload", 0
+                t.queue_pos = n
+            try:
+                await asyncio.wait_for(asyncio.shield(fut), 1)
+            except asyncio.TimeoutError:
+                pass
+        if t.cancel:
+            raise Cancelled
+    except BaseException:
+        if fut.done() and not fut.cancelled():  # the turn was granted right now: give it back
+            t.up_held = True
+            up_release(t)
+        else:
+            fut.cancel()
+            lst = UP_WAIT.get(t.uid, [])
+            if fut in lst:
+                lst.remove(fut)
+        raise
+    t.up_held = True
+    t.queue_pos = 0
+
+
+def up_release(t):
+    if getattr(t, "up_held", False):
+        t.up_held = False
+        UP_RUN[t.uid] = max(UP_RUN.get(t.uid, 1) - 1, 0)
+        if not UP_RUN[t.uid]:
+            UP_RUN.pop(t.uid, None)
+        up_pump(t.uid)
+
+
 def stage_word(t):
+    if t.status.startswith("Queued"):
+        return "Upload"
     return "Upload" if t.status.startswith("Upload") else ("Download" if t.status == "Download" else t.status)
 
 
@@ -1695,6 +1781,7 @@ async def run_task(t):
             files = fit_names(t, files, S.split_limit(s))
         if t.mode == "pd":  # PixelDrain has no 2 GB limit: no splitting, no Telegram upload
             t.final_name = os.path.basename(files[0]) if len(files) == 1 else t.name
+            await up_wait(t)
             results, list_id = await pd_upload(t, files)
             return await finish_pd(t, files, results, list_id)
         limit = S.split_limit(s)
@@ -1702,6 +1789,7 @@ async def run_task(t):
         for f in files:
             final += await split_big(f, limit, s["equal"], t)
         t.final_name = os.path.basename(final[0]) if len(final) == 1 else t.name
+        await up_wait(t)
         delivered = await upload_all(t, final, s)
         await finish_ok(t, final, delivered)
     except (Cancelled, asyncio.CancelledError):
@@ -1715,6 +1803,7 @@ async def run_task(t):
             await notify(t, stop_block(t, f"{stage_word(t)} Failed!", str(e)[:500]))
     finally:
         t.finished = True
+        up_release(t)
         TASKS.pop(t.id, None)
         shutil.rmtree(t.dir, ignore_errors=True)
         shutil.rmtree(t.dir + "_z", ignore_errors=True)
@@ -2042,10 +2131,18 @@ def bs_panel():
     for i, k in enumerate(keys):
         sym = "┌" if i == 0 else ("└" if i == len(keys) - 1 else "├")
         lines.append(f"{sym} <b>{limits.DEFS[k][0]}</b> : {limits.text(k)}")
-    lines.append("\n<i>0 = unlimited. The owner is never limited. Changes apply instantly.</i>")
+    lines.append(
+        "\n<i>0 = unlimited (Upload Queue / Task Msg Delete: 0 = off). The owner is never limited, "
+        "but the upload queue also applies to the owner unless Owner Queue is off. Changes apply instantly.</i>"
+    )
     rows = []
     for i in range(0, len(keys), 2):
-        rows.append([B(limits.DEFS[k][0], f"bs|ask|{k}", GREEN) for k in keys[i : i + 2]])
+        rows.append(
+            [
+                B(limits.DEFS[k][0], f"bs|{'tog' if k in limits.TOGGLES else 'ask'}|{k}", GREEN)
+                for k in keys[i : i + 2]
+            ]
+        )
     rows.append([B("Close", "bs|close", RED)])
     return "\n".join(lines), rows
 
@@ -2069,6 +2166,12 @@ async def bs_cb(_, q):
         except Exception:  # noqa: BLE001
             pass
         return await q.answer()
+    if p[1] == "tog" and p[2] in limits.TOGGLES:
+        limits.toggle(p[2])
+        up_poke()
+        text, rows = bs_panel()
+        await edit(q.message, text, rows)
+        return await q.answer()
     if p[1] == "ask":
         key = p[2]
         pend = {"kind": "bs:" + key, "msg": q.message, "chat": q.message.chat.id, "timeout": 60,
@@ -2078,7 +2181,8 @@ async def bs_cb(_, q):
         await edit(
             q.message,
             f"<b><u>☰ {label} :</u></b>\n\n➲ <b>Current</b> : {limits.text(key)}\n\n"
-            "Send a number (<code>0</code> = unlimited).\n<b>Timeout:</b> <code>60 sec</code>",
+            + ("Send a number (<code>0</code> = off).\n" if key in limits.OFF_AT_ZERO else "Send a number (<code>0</code> = unlimited).\n")
+            + "<b>Timeout:</b> <code>60 sec</code>",
             [[B("Stop Change", "bs|go", RED)], [B("Close", "bs|close", RED)]],
         )
         spawn(expire_prompt(q.from_user.id, pend))
@@ -2089,15 +2193,27 @@ async def bs_cb(_, q):
 
 
 # ------------------------------------------------------------------ handlers: leech
+async def auto_delete(msg, delay):
+    """Delete a short notice after ``delay`` seconds (like WZML-X auto delete)."""
+    await asyncio.sleep(delay)
+    try:
+        await msg.delete()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def notify_pm(m, link):
     """Send a short PM. Doubles as the check that the user has started the bot."""
     try:
-        await send(
+        sent = await send(
             app,
             m.from_user.id,
             "➲ <b><u>Task Started :</u></b>\n┃\n"
             f"┖ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>",
         )
+        delay = limits.get("msg_del")
+        if delay and sent is not None:
+            spawn(auto_delete(sent, delay))
         return True
     except Exception as e:  # noqa: BLE001 - user never started the bot / blocked it
         log.info("cannot PM %s: %r", m.from_user.id, e)
@@ -2703,6 +2819,7 @@ async def pending_h(_, m):
             PENDING[uid] = p
             return await reply(m, "❌ Send a number, e.g. <code>2</code> (0 = unlimited).")
         limits.put(key, value)
+        up_poke()
         try:
             await m.delete()
         except Exception:  # noqa: BLE001

@@ -23,7 +23,12 @@ DEFS = {
     "ytdlp": ("YT-DLP Limit", "YTDLP_LIMIT", float, "GB"),
     "daily": ("Daily Task Limit", "DAILY_TASK_LIMIT", int, "per user"),
     "parallel": ("Parallel Uploads", "UPLOAD_PARALLEL", int, "files"),
+    "queue": ("Upload Queue", "UPLOAD_QUEUE", int, "per user"),
+    "owner_queue": ("Owner Queue", "OWNER_UPLOAD_QUEUE", bool, ""),
+    "msg_del": ("Task Msg Delete", "TASK_MSG_DELETE", int, "sec"),
 }
+TOGGLES = {k for k, v in DEFS.items() if v[2] is bool}
+OFF_AT_ZERO = {"queue", "msg_del"}  # 0 means "off" (not "unlimited") for these
 
 db.init()
 try:
@@ -54,11 +59,19 @@ def put(key, value):
 def text(key):
     """Human readable value: 'inf' for 0 / 'unit'."""
     v = get(key)
+    if key in TOGGLES:
+        return "✅ On" if v else "❌ Off"
+    if key in OFF_AT_ZERO and not v:
+        return "❌ Off"
     unit = DEFS[key][3]
     shown = "∞" if not v else (f"{v:g}" if isinstance(v, float) else str(v))
     if key == "parallel":
         shown = str(max(v, 1))
     return f"{shown} {unit}".strip()
+
+
+def toggle(key):
+    put(key, not get(key))
 
 
 def gb(key):

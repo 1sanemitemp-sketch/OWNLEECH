@@ -118,6 +118,12 @@ LEECH_LIMIT = _float("LEECH_LIMIT", 0)  # GB per task
 DIRECT_LIMIT = _float("DIRECT_LIMIT", 0)  # GB, direct links (aria2)
 YTDLP_LIMIT = _float("YTDLP_LIMIT", 0)  # GB, yt-dlp links
 DAILY_TASK_LIMIT = _int("DAILY_TASK_LIMIT", 0)  # tasks per user per day
+# Upload queue: how many tasks of ONE user may upload at the same time. The others finish download / extract /
+# zip first and then wait in line (first come, first served). 0 = queue off.
+UPLOAD_QUEUE = _int("UPLOAD_QUEUE", 1)
+OWNER_UPLOAD_QUEUE = _bool("OWNER_UPLOAD_QUEUE", True)  # False = the owner is never queued
+# The "Task Started" PM is deleted after this many seconds (0 = keep it).
+TASK_MSG_DELETE = _int("TASK_MSG_DELETE", 60)
 UPLOAD_PARALLEL = max(1, _int("UPLOAD_PARALLEL", 1))  # files of one task uploaded at the same time
 
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/app/downloads")

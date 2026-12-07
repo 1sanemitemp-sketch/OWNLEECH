@@ -25,7 +25,14 @@ Every other command does nothing for users who are not authorized. Authorized us
 
 ## Limits (config.env or /botsettings, 0 = unlimited, owner never limited)
 `USER_MAX_TASKS`, `BOT_MAX_TASKS`, `LEECH_LIMIT`, `DIRECT_LIMIT`, `YTDLP_LIMIT` (GB), `DAILY_TASK_LIMIT`,
-`UPLOAD_PARALLEL`. There is no queue: when a limit is reached the new task is refused immediately.
+`UPLOAD_PARALLEL`. When a limit is reached the new task is refused immediately.
+
+## Upload queue
+`UPLOAD_QUEUE` (default `1`, `0` = off) is how many tasks of ONE user may upload at the same time. Extra tasks still
+download / extract / zip / split at once, then wait in line and upload one after another, first come first served
+(status shows `Queued Upload (#2 in line)`). `OWNER_UPLOAD_QUEUE=false` lets the owner skip the queue. Both can be
+changed live in `/botsettings` (Upload Queue, Owner Queue). `TASK_MSG_DELETE` (default `60`, `0` = keep) deletes the
+"Task Started" PM after that many seconds (button: Task Msg Delete).
 
 ## Status
 Shows every task at once: Download -> Extract -> Archive -> Split -> Upload, each with its own progress.
