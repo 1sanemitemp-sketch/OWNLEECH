@@ -159,6 +159,8 @@ UPSTREAM_REPO = (
     .replace("https://github.com/", "").replace("http://github.com/", "").removesuffix("/").removesuffix(".git")
 )
 UPSTREAM_BRANCH = _str("UPSTREAM_BRANCH", "main")
+AUTO_UPDATE = _bool("AUTO_UPDATE", True)  # start.sh / /restart pull the newest code from UPSTREAM_REPO first
+GITHUB_TOKEN = _str("GITHUB_TOKEN")  # only for a private UPSTREAM_REPO
 
 # --- Persistent data (settings, thumbnails, auth list) --------------------
 # On Railway: attach a Volume. RAILWAY_VOLUME_MOUNT_PATH is set automatically.

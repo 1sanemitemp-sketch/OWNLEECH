@@ -4,7 +4,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    aria2 ffmpeg mediainfo p7zip-full libarchive-tools gcc ca-certificates curl xz-utils \
+    aria2 ffmpeg mediainfo p7zip-full libarchive-tools gcc git ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # 7-Zip 22+ (7zz): extracts RAR / RAR5 archives (p7zip 16.02 cannot). Installed from Debian, no download needed.
@@ -29,4 +29,4 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
-CMD ["python", "bot.py"]
+CMD ["bash", "start.sh"]

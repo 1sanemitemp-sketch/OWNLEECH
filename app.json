@@ -1,0 +1,17 @@
+{
+  "name": "OWNLEECH",
+  "description": "Telegram leech bot (worker dyno, no web process).",
+  "stack": "container",
+  "env": {
+    "API_ID": {"description": "Telegram API ID (my.telegram.org)"},
+    "API_HASH": {"description": "Telegram API hash"},
+    "BOT_TOKEN": {"description": "Bot token from @BotFather"},
+    "OWNER_ID": {"description": "Your Telegram user id"},
+    "DATABASE_URL": {"description": "MongoDB URL (needed on Heroku: the disk is wiped on every restart)", "required": false},
+    "STRING_SESSION": {"description": "Premium user session for 4 GB uploads", "required": false},
+    "UPSTREAM_REPO": {"description": "Your GitHub repo, owner/repo (used by /restart to update)", "required": false},
+    "UPSTREAM_BRANCH": {"description": "Branch of that repo", "value": "main", "required": false},
+    "GITHUB_TOKEN": {"description": "Only for a private repo", "required": false}
+  },
+  "formation": {"worker": {"quantity": 1, "size": "basic"}}
+}

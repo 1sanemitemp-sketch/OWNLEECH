@@ -104,3 +104,10 @@ UPSTREAM_REPO=https://github.com/1sanemitemp-sketch/OWNLEECH
 UPSTREAM_BRANCH=main
 # BOT_VERSION is read from version.py automatically. Leave it empty.
 BOT_VERSION=
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━  UPDATE / RESTART  ━━━━━━━━━━━━━━━━━━━
+# On every start and every /restart the newest code is pulled from UPSTREAM_REPO (owner/repo) / UPSTREAM_BRANCH.
+AUTO_UPDATE=true
+# Only needed when UPSTREAM_REPO is a private repo
+GITHUB_TOKEN=

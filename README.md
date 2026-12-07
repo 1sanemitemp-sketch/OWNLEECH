@@ -21,6 +21,7 @@ Every other command does nothing for users who are not authorized. Authorized us
 | `/cancel` (`/c`), `/c_ID`, `/cancelall` (`/ca`) | cancel |
 | `/stats` (`/st`) | Bot Stats, OS Stats, Repo Stats, Bot Limits |
 | `/botsettings` (`/bs`) | **owner only** - change limits live |
+| `/restart` (`/r`) | **owner only** - restart the bot and update it from GitHub |
 | `/authorize` (`/a`), `/unauthorize` (`/ua`) | **owner only** |
 
 ## Limits (config.env or /botsettings, 0 = unlimited, owner never limited)
@@ -100,3 +101,24 @@ Settings and thumbnails are kept in the Docker volume `data`. Update later:
 
 ## Force subscribe
 Set `FSUB_IDS=-1001234567890 @mychannel` (bot must be admin there). Users who have not joined get an "Access Denied" message with Join buttons and a **Try Again** button. The owner is never checked, `/start` always works.
+
+## Update from GitHub / `/restart`
+Every start (and every `/restart`) runs `update.py` first: it pulls the newest code of `UPSTREAM_REPO`/`UPSTREAM_BRANCH`
+(default: this repo, `main`) over the files in the container, installs new packages if `requirements.txt` changed,
+and then starts the bot. So the flow is: push your update to GitHub -> send `/restart` -> done, no rebuild.
+With `COMMAND_SUFFIX=1` the command is `/restart1` / `/r1`.
+- Private repo: set `GITHUB_TOKEN` (a token with read access). `AUTO_UPDATE=false` turns it off.
+- A change to the `Dockerfile` (new system packages) still needs a rebuild/redeploy.
+- `config.env` is never touched by the update.
+
+## Deploy on Heroku (personal or team app, worker dyno)
+Heroku wipes its disk on every restart, so set `DATABASE_URL` (MongoDB) to keep settings and the bot login.
+1. Install the Heroku CLI and log in: `heroku login`
+2. In this repo folder: `heroku create YOUR-APP --stack container` (team app: add `--team YOUR-TEAM`).
+   For an existing app: `heroku stack:set container -a YOUR-APP`
+3. Set the variables (or use the Settings -> Config Vars page):
+   `heroku config:set API_ID=... API_HASH=... BOT_TOKEN=... OWNER_ID=... DATABASE_URL=... UPSTREAM_REPO=owner/repo -a YOUR-APP`
+4. Deploy: `git push heroku main` (builds `Dockerfile` through `heroku.yml`; the bot runs as a `worker`, there is no web process).
+5. Start it: `heroku ps:scale worker=1 -a YOUR-APP`, watch it with `heroku logs -t -a YOUR-APP`.
+You can also connect the GitHub repo in the app's Deploy tab (it uses `heroku.yml` too). Heroku restarts a dyno about
+once a day: the bot then updates itself from GitHub like `/restart` does.

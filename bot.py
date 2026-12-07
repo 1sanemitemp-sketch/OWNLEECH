@@ -16,6 +16,8 @@ import os
 import re
 import secrets
 import shutil
+import sys
+import tempfile
 import time
 import urllib.parse
 from glob import glob
@@ -1909,6 +1911,7 @@ OWNER_COMMANDS = USER_COMMANDS + [
     ("authorize", "Authorize a user or group • short: /a"),
     ("unauthorize", "Remove authorization • short: /ua"),
     ("log", "Get the bot log file (owner)"),
+    ("restart", "Restart the bot and update it from GitHub (owner) • short: /r"),
 ]
 
 
@@ -2122,6 +2125,63 @@ async def stats_cb(_, q):
         view, text = "main", STATS_HOME
     await edit(q.message, text, stats_rows(view))
     await q.answer()
+
+
+# ------------------------------------------------------------------ handlers: /restart (owner only)
+RESTART_FILE = os.path.join(tempfile.gettempdir(), ".ownleech_restart")
+
+
+@app.on_message(filters.command(cmds("restart", "r")))
+async def restart_cmd(_, m):
+    if not (m.from_user and m.from_user.id == C.OWNER_ID):
+        return
+    rows = [[B("Yes!", "rs|yes", GREEN), B("No!", "rs|no", RED)]]
+    await reply(m, "<i>Are you really sure you want to restart the bot ?</i>", rows)
+
+
+@app.on_callback_query(filters.regex(r"^rs\|"))
+async def restart_cb(_, q):
+    if q.from_user.id != C.OWNER_ID:
+        return await q.answer("Only the owner can use this.", show_alert=True)
+    if q.data == "rs|no":
+        await q.answer("Cancelled")
+        return await close_with_command(q)
+    await q.answer("Restarting...")
+    msg = await edit(q.message, "<i>Restarting...</i>")
+    msg = msg or q.message
+    try:
+        with open(RESTART_FILE, "w") as f:
+            f.write(f"{msg.chat.id}\n{msg.id}\n{time.time()}\n")
+    except OSError:
+        pass
+    for chat in {t.chat_id for t in TASKS.values()}:
+        try:
+            await send(app, chat, "⚠️ <b>The bot is restarting.</b> Running tasks were stopped, please send the link again.")
+        except Exception:  # noqa: BLE001
+            pass
+    log.info("Restart requested by the owner")
+    db.flush()
+    if ARIA_PROC:
+        ARIA_PROC.terminate()
+    # start.sh pulls the newest code from GitHub (update.py) and starts the bot again in this same container
+    if os.path.exists("start.sh"):
+        os.execv("/bin/bash", ["bash", "start.sh"])
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+async def restart_notice():
+    """After a /restart: turn the 'Restarting...' message into 'Restarted Successfully!'."""
+    try:
+        with open(RESTART_FILE) as f:
+            chat, mid, at = f.read().split()[:3]
+        os.remove(RESTART_FILE)
+        took = max(time.time() - float(at), 0)
+        await app.edit_message_text(
+            int(chat), int(mid),
+            f"<b>Restarted Successfully!</b>\n┃\n┠ <b>Version:</b> <code>{C.BOT_VERSION}</code>\n┖ <b>Took:</b> <code>{U.htime(took)}</code>",
+        )
+    except Exception:  # noqa: BLE001 - no restart pending / message gone
+        pass
 
 
 # ------------------------------------------------------------------ handlers: /botsettings (owner only)
@@ -2909,6 +2969,7 @@ async def main():
     await init_styles(app)
     fastupload.install(app)
     await setup_commands()
+    await restart_notice()
     psutil.cpu_percent()  # prime the counter so the first reading is meaningful
     spawn(status_loop())
     if db.ENABLED:
