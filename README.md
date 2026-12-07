@@ -127,4 +127,4 @@ once a day: the bot then updates itself from GitHub like `/restart` does.
 `-ar` is an Auto Rename format for that task only (like `-t` for a thumbnail), e.g.
 `/l link -e -t thumb_link -ar {name} {season}{episode} [{resolution}]{extension} -n name.zip`.
 It is used even when no Auto Rename is saved in `/us` and it does not change the saved one.
-`-n new name` stays the plain exact name (for the download / archive); `-n` alone also skips the saved Auto Rename.
+`-n new name` stays the plain exact name (for the download / archive); `-n` never switches your saved Auto Rename off: it still renames the final files.

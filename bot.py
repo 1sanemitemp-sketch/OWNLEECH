@@ -651,7 +651,7 @@ async def dl_aria(t, real_name=None):
                 pass
             raise
         if not t.new_name and st.get("files") and st["files"][0].get("path"):  # -n: keep YOUR name on screen
-            t.name = os.path.basename(st["files"][0]["path"])
+            t.name = unquote_all(os.path.basename(st["files"][0]["path"]))
         s = st["status"]
         if s == "complete":
             return
@@ -702,20 +702,31 @@ async def dl_ytdlp(t):
         raise
 
 
+def unquote_all(name):
+    """%5B -> [ , also when the server encoded the name twice (%255B)."""
+    for _ in range(3):
+        if not re.search(r"%[0-9A-Fa-f]{2}", name):
+            break
+        new = urllib.parse.unquote(name)
+        if new == name:
+            break
+        name = new
+    return name
+
+
 def header_name(cd):
     """File name from a Content-Disposition header (filename* wins), or None."""
     if not cd:
         return None
     m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cd, re.I)
     if m:
-        name = urllib.parse.unquote(m.group(1).strip().strip('"'))
+        name = unquote_all(m.group(1).strip().strip('"'))
     else:
         m = re.search(r'filename\s*=\s*"([^"]+)"', cd, re.I) or re.search(r"filename\s*=\s*([^;]+)", cd, re.I)
         if not m:
             return None
         name = m.group(1).strip().strip('"')
-        if re.search(r"%[0-9A-Fa-f]{2}", name):  # some servers send the name URL-encoded (%5B = [, %20 = space)
-            name = urllib.parse.unquote(name)
+        name = unquote_all(name)  # some servers send the name URL-encoded (%5B = [, %20 = space)
         try:  # servers often send UTF-8 bytes as latin-1 text
             name = name.encode("latin-1").decode("utf-8")
         except (UnicodeEncodeError, UnicodeDecodeError):
@@ -1767,7 +1778,7 @@ async def run_task(t):
             files = await make_zip(t, files)
         elif t.new_name and len(files) == 1:
             files = [rename_one(t, files[0])]
-        files = await smart_names(t, files, s, auto=bool(t.rename_tpl) or not t.new_name)  # -n alone is final, -ar always applies
+        files = await smart_names(t, files, s, auto=True)  # your saved Auto Rename (or -ar) always runs, -n only names the download
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
         if t.mode != "pd":
