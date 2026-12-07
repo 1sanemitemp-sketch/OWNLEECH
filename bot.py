@@ -1933,6 +1933,33 @@ async def setup_commands():
             )
         except Exception as e:  # noqa: BLE001 - owner has not started the bot yet
             log.info("Owner command menu not set (%r)", e)
+        for chat in {c for c in (C.AUTHORIZED_CHATS | AUTH) if c < 0}:
+            await owner_menu_in(chat)
+
+
+OWNER_MENU_CHATS = set()
+
+
+async def owner_menu_in(chat_id):
+    """Show the owner commands in a group's command menu - for the owner only (like in the owner's PM)."""
+    if not C.OWNER_ID or chat_id >= 0 or chat_id in OWNER_MENU_CHATS:
+        return
+    OWNER_MENU_CHATS.add(chat_id)
+    try:
+        await app.set_bot_commands(
+            [types.BotCommand("start", "Start the bot")] + [types.BotCommand(c + SUF, d) for c, d in OWNER_COMMANDS],
+            scope=types.BotCommandScopeChatMember(chat_id=chat_id, user_id=C.OWNER_ID),
+        )
+    except Exception as e:  # noqa: BLE001 - the bot is not in that group any more / no rights
+        OWNER_MENU_CHATS.discard(chat_id)
+        log.debug("owner menu not set in %s: %r", chat_id, e)
+
+
+@app.on_message(filters.group & filters.regex(r"^/"), group=-5)
+async def owner_menu_hook(_, m):
+    """The first command the owner sends in a group adds the owner menu there."""
+    if m.from_user and m.from_user.id == C.OWNER_ID:
+        await owner_menu_in(m.chat.id)
 
 
 # ------------------------------------------------------------------ handlers: basics
@@ -2106,10 +2133,7 @@ async def stats_cb(_, q):
         return await q.answer("You are not allowed to use this.", show_alert=True)
     view = q.data.split("|")[1]
     if view == "close":
-        try:
-            await q.message.delete()
-        except Exception:  # noqa: BLE001
-            pass
+        await close_with_command(q)
         return await q.answer()
     if view == "bot":
         text = statsui.bot_stats(BOOT, uploader_line())
@@ -2221,10 +2245,7 @@ async def bs_cb(_, q):
     PENDING.pop(q.from_user.id, None)
     p = q.data.split("|")
     if p[1] == "close":
-        try:
-            await q.message.delete()
-        except Exception:  # noqa: BLE001
-            pass
+        await close_with_command(q)
         return await q.answer()
     if p[1] == "tog" and p[2] in limits.TOGGLES:
         limits.toggle(p[2])
