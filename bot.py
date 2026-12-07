@@ -292,6 +292,11 @@ class Task:
         self.link = link
         self.zip = z
         self.extract = e
+        # -n {name}{extension}: a template with {placeholders} is an Auto Rename format for THIS task only
+        # (like -t for the thumbnail); a plain -n value is the exact new name.
+        self.rename_tpl = ""
+        if name and re.search(r"\{\w+\}", name):
+            self.rename_tpl, name = name, None
         self.new_name = name
         self.thumb_link = thumb_link
         self.thumb = None
@@ -307,7 +312,7 @@ class Task:
         self.fullnames = {}  # name on disk (cut for Telegram) -> full name, shown in /status
         self.owner = user.id == C.OWNER_ID
         self.engine = "-"
-        self.name = guess_name(link, name)
+        self.name = guess_name(link, self.new_name)
         self.final_name = ""
         self.total = 0
         self.done = 0
@@ -989,8 +994,9 @@ async def smart_names(t, files, s, auto=True):
     for f in files:
         d, n = os.path.split(f)
         core = n
-        if auto and s["rename"]:
-            core = await R.auto_renamed(s["rename"], n, f)
+        tpl = getattr(t, "rename_tpl", "") or s["rename"]  # -n template wins over the saved Auto Rename
+        if auto and tpl:
+            core = await R.auto_renamed(tpl, n, f)
         core = U.clean_name(core, s)
         final = U.affix_name(core, s)
         if final != n:
@@ -1762,7 +1768,7 @@ async def run_task(t):
             files = await make_zip(t, files)
         elif t.new_name and len(files) == 1:
             files = [rename_one(t, files[0])]
-        files = await smart_names(t, files, s)
+        files = await smart_names(t, files, s, auto=not t.new_name)  # a plain -n name is final
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
         if t.mode != "pd":
@@ -2309,6 +2315,14 @@ USAGE = {
         "<b>New Name</b>: -n\n\n/cmd link -n new name\n/cmd link -e -n new name.zip\n"
         "Note: Your name is used for the whole task (download, extract, zip, upload, status and caption). "
         "Works for one file or one archive."
+    ),
+    "Auto-Rename": (
+        "<b>Auto Rename for this task</b>: -n with {placeholders}\n\n"
+        "/cmd link -e -t thumb-link -n {name} {season}{episode} [{resolution}]{extension}\n\n"
+        "Like -t for the thumbnail, the format is used for the current task only, your saved Auto Rename in "
+        "/us is not changed and not needed. It is applied to every file (also after -e / -z).\n"
+        "Placeholders: {name} {year} {season} {episode} {audio} {quality} {resolution} {ott} {languages} "
+        "{subtitles} {shortlang} {shortsub} {lib} {duration} {extension} {raw_name} {file_name}"
     ),
     "Extract/Zip": (
         "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e password (extract password protected)\n"

@@ -122,3 +122,8 @@ Heroku wipes its disk on every restart, so set `DATABASE_URL` (MongoDB) to keep 
 5. Start it: `heroku ps:scale worker=1 -a YOUR-APP`, watch it with `heroku logs -t -a YOUR-APP`.
 You can also connect the GitHub repo in the app's Deploy tab (it uses `heroku.yml` too). Heroku restarts a dyno about
 once a day: the bot then updates itself from GitHub like `/restart` does.
+
+## `-n` as a one-time Auto Rename
+`-n` with `{placeholders}` is an Auto Rename format for that task only (like `-t` for a thumbnail), e.g.
+`/l link -e -t thumb_link -n {name} {season}{episode} [{resolution}]{extension}`. It is used even when no Auto Rename
+is saved in `/us` and it does not change the saved one. A plain `-n new name.mkv` stays the exact new name.
