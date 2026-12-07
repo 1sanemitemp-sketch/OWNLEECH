@@ -79,10 +79,10 @@ AUTHORIZED_CHATS = {
 }
 
 # Telegram rewrites file names longer than 64 characters (spaces -> underscores, brackets dropped, cut).
-# The bot therefore cuts long names to 64 characters like WZML-X (the caption keeps the full name).
+# The bot therefore shortens long names to 64 characters (title shortened, S01E05 part kept; the caption keeps the full name).
 # Optional: NAME_VIA_USER=1 uploads long names with the STRING_SESSION account instead (experimental).
 NAME_VIA_USER = _bool("NAME_VIA_USER", False)
-LONG_NAME = 60
+LONG_NAME = 64  # Telegram keeps names up to 64 characters as they are
 
 # --- Force subscribe (WZML-X style) -----------------------------------------
 # Channels / groups a user must join before using the bot. IDs (-100...) or @usernames, space or comma separated.

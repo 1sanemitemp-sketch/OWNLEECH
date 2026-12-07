@@ -855,9 +855,12 @@ def extractor_chain(t, f, out, head):
     pw = t.password
     seven = ("7z", [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", "-bse1", "-xr!@PaxHeader", *pw_arg(t)])
     chain = []
-    if UNRAR:
-        chain.append(("unrar", [UNRAR, "x", "-y", "-or", f"-p{pw}" if pw else "-p-", f, out + os.sep]))
+    unrar = ("unrar", [UNRAR, "x", "-y", "-or", f"-p{pw}" if pw else "-p-", f, out + os.sep]) if UNRAR else None
+    if unrar and head.startswith(b"Rar!"):  # RAR: unrar first. A zip / 7z never goes through unrar (no noise)
+        chain.append(unrar)
     chain.append(seven)
+    if unrar and not head.startswith(b"Rar!"):
+        chain.append(unrar)  # last resort for odd containers (e.g. a renamed or self-extracting RAR)
     if head.startswith(b"Rar!"):
         chain.append(("7z", [SEVENZ, "x", f, f"-o{out}", "-y", "-aou", "-bsp1", "-trar", *pw_arg(t)]))
     if BSDTAR:
@@ -1039,21 +1042,43 @@ def shown(t, path):
     return n
 
 
+EP_TAIL = re.compile(r"(?:S\d{1,3}E\d{1,4}|(?<![A-Za-z])E\d{2,4}|\b\d{1,2}x\d{2,3}\b)", re.I)
+
+
+def cut_name(stem, ext, room):
+    """Cut ``stem`` to ``room`` characters. The episode part (S01E05 [1080p] ...) is kept, the title is shortened,
+    so every episode keeps its own name."""
+    if len(stem) <= room:
+        return stem
+    m = EP_TAIL.search(stem)
+    if m and m.start() > 0:
+        tail = stem[m.start():]
+        head_room = room - len(tail) - 1
+        if head_room >= 8:
+            return stem[:head_room].rstrip(" ._-([") + " " + tail
+    return stem[:room].rstrip(" ._-([")
+
+
 def fit_names(t, files, limit):
-    """Like WZML-X: a file name over 60 characters is cut to 64 (Telegram rewrites longer ones: spaces become
-    underscores, [brackets] vanish). The caption keeps the FULL name."""
-    out = []
+    """A file name over 64 characters is shortened to 64 (Telegram rewrites longer ones: spaces become
+    underscores and [brackets] vanish). The caption keeps the FULL name. Names up to 64 are never touched."""
+    out, taken = [], set()
     for f in files:
         d, n = os.path.split(f)
+        taken.add(n)
         if len(n) <= C.LONG_NAME:
             out.append(f)
             continue
         stem, ext = os.path.splitext(n)
-        room = 64 - len(ext) - (4 if os.path.getsize(f) > limit else 0)  # split parts add ".001"
-        short = stem[:room].rstrip(" ._-([")
-        dst = unique_path(d, short + ext)
+        room = C.LONG_NAME - len(ext) - (4 if os.path.getsize(f) > limit else 0)  # split parts add ".001"
+        new, i = cut_name(stem, ext, room) + ext, 0
+        while new in taken or os.path.exists(os.path.join(d, new)):  # same short name: "(1)" fits INSIDE the 64
+            i += 1
+            suffix = f" ({i})"
+            new = cut_name(stem, ext, room - len(suffix)) + suffix + ext
+        taken.add(new)
+        dst = os.path.join(d, new)
         os.rename(f, dst)
-        new = os.path.basename(dst)
         t.capnames[new] = t.capnames.get(n) or html.escape(n)
         t.fullnames[new] = t.fullnames.get(n, n)
         log.info("task %s: file name cut for Telegram: %r -> %r", t.id, n, new)
