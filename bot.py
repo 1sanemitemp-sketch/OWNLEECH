@@ -1992,7 +1992,6 @@ async def start_cmd(_, m):
 
 # ------------------------------------------------------------------ force subscribe
 FSUB_LINKS = {}  # chat -> (title, join url)
-FSUB_OK = {}  # user id -> time of the last successful check
 
 
 def fsub_chat(x):
@@ -2002,7 +2001,7 @@ def fsub_chat(x):
 
 async def fsub_missing(uid):
     """[(title, url)] of the force-sub chats the user has NOT joined (chats the bot cannot check are skipped)."""
-    if not C.FSUB_IDS or uid == C.OWNER_ID or time.time() - FSUB_OK.get(uid, 0) < 300:
+    if not C.FSUB_IDS or uid == C.OWNER_ID:
         return []
     missing = []
     for raw in C.FSUB_IDS:
@@ -2031,45 +2030,45 @@ async def fsub_missing(uid):
                 log.warning("FSUB link for %s failed: %r", raw, e)
                 FSUB_LINKS[chat] = ("Join Channel", None)
         missing.append(FSUB_LINKS[chat])
-    if not missing:
-        FSUB_OK[uid] = time.time()
     return missing
 
 
-def fsub_view(missing):
-    text = (
-        "<b>Access Denied!</b>\n\n"
-        "You have to join our channel(s) first to use this bot.\n"
-        "Join below, then press <b>Try Again</b>."
-    )
-    rows = [[B(f"Join {title}", url=url, style=GREEN)] for title, url in missing if url]
-    rows.append([B("Try Again", "fs|retry", BLUE)])
-    return text, rows
-
-
-@app.on_message(filters.regex(r"^/") & (filters.private | filters.group), group=-2)
-async def fsub_gate(_, m):
-    if not C.FSUB_IDS or not m.from_user or not authorized(m):
-        return
-    if (m.text or "").split()[0].lower().lstrip("/").split("@")[0] == "start":
-        return
-    missing = await fsub_missing(m.from_user.id)
-    if missing:
-        text, rows = fsub_view(missing)
-        await reply(m, text, rows)
-        m.stop_propagation()
-
-
-@app.on_callback_query(filters.regex(r"^fs\|"))
-async def fsub_cb(_, q):
-    missing = await fsub_missing(q.from_user.id)
-    if missing:
-        return await q.answer("You have not joined all the channels yet!", show_alert=True)
-    await q.answer("Thank you! You can use the bot now.", show_alert=True)
+async def bot_started(uid):
+    """WZML-X check_botpm: a silent 'typing' action tells if the user has started the bot in PM."""
     try:
-        await q.message.delete()
-    except Exception:  # noqa: BLE001
-        pass
+        await app.send_chat_action(uid, enums.ChatAction.TYPING)
+        return True
+    except Exception:  # noqa: BLE001 - never started / blocked the bot
+        return False
+
+
+async def task_checks(m):
+    """WZML-X "Task Checks" before a task starts: force-sub, bot started in PM, max task limits.
+
+    Returns (text, rows) when something blocks the task, else (None, None).
+    """
+    uid = m.from_user.id
+    msgs, header, footer = [], [], []
+    if C.FSUB_IDS and uid != C.OWNER_ID:
+        for title, url in await fsub_missing(uid):
+            if url:
+                footer.append(B(f"Join {title}", url=url))
+        if footer:
+            msgs.append("┠ Channel(s) pending to be joined, Join Now!")
+    if not await bot_started(uid):
+        msgs.append("┠ <i>Bot isn't Started in PM or Inbox (Private)</i>")
+        header.append(B("Start Bot Now", url=f"https://t.me/{BOT_USERNAME}?start=start"))
+    if uid != C.OWNER_ID:
+        per_user, per_bot = limits.get("user_tasks"), limits.get("bot_tasks")
+        if per_bot and len(TASKS) >= per_bot:
+            msgs.append(f"┠ Max Concurrent Bot's Tasks Limit exceeded.\n┃ Bot Tasks Limit : {per_bot} task")
+        if per_user and sum(1 for x in TASKS.values() if x.uid == uid) >= per_user:
+            msgs.append(f"┠ Max Concurrent User's Task(s) Limit exceeded! \n┃ User Task Limit : {per_user} tasks")
+    if not msgs:
+        return None, None
+    text = "\n".join([f"⌬ <b>Task Checks :</b>\n│\n┟ <b>Name</b> → {m.from_user.mention}\n┃\n", *msgs])
+    rows = ([header] if header else []) + ([footer[i:i + 8] for i in range(0, len(footer), 8)] if footer else [])
+    return text, rows or None
 
 
 @app.on_message(filters.command(cmds("help", "h")))
@@ -2419,6 +2418,18 @@ async def launch(m, mode="leech", tokens=None):
         tokens = (m.text or "").split()[1:]
         if m.reply_to_message and (m.reply_to_message.text or m.reply_to_message.caption):
             tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
+    text, rows = await task_checks(m)
+    if text:  # like WZML-X: the command is removed, the check message goes away by itself
+        for target in (m, m.reply_to_message):
+            try:
+                if target:
+                    await target.delete()
+            except Exception:  # noqa: BLE001
+                pass
+        sent = await send(app, m.chat.id, text, rows)
+        if sent is not None:
+            spawn(auto_delete(sent, 90))
+        return
     link, z, e, name, thumb, pd, pw = parse(tokens)
     key = "mirror" if mode == "mirror" else "leech"
     if not link:
@@ -2442,13 +2453,9 @@ async def launch(m, mode="leech", tokens=None):
             m, "❌ No PixelDrain API key.\nSet it in /us → Mirror Settings → PixelDrain Tools → PixelDrain Key."
         )
     if uid != C.OWNER_ID:  # the owner has no limits at all
-        daily, per_user, per_bot = limits.get("daily"), limits.get("user_tasks"), limits.get("bot_tasks")
+        daily = limits.get("daily")
         if daily and S.daily_used(uid) >= daily:
             return await reply(m, f"❌ Daily task limit reached ({daily} per day). Try again tomorrow.")
-        if per_user and sum(1 for x in TASKS.values() if x.uid == uid) >= per_user:
-            return await reply(m, f"❌ You already have {per_user} running task(s). Wait for one to finish.")
-        if per_bot and len(TASKS) >= per_bot:
-            return await reply(m, f"❌ The bot is busy ({per_bot} tasks running). Try again in a moment.")
 
     s = S.get(uid)
     dests = pick_dests(m, s)
