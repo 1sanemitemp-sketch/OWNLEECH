@@ -226,6 +226,16 @@ def can_use(uid, chat_id):
     return uid == C.OWNER_ID or uid in ids or chat_id in ids
 
 
+async def not_yours(q):
+    """WZML-X "Not Yours!": only the user who sent the command (or the owner) may press its buttons."""
+    cmd = getattr(q.message, "reply_to_message", None)
+    asker = getattr(getattr(cmd, "from_user", None), "id", None)
+    if asker and q.from_user.id not in (asker, C.OWNER_ID):
+        await q.answer("Not Yours!", show_alert=True)
+        return True
+    return False
+
+
 def is_private(m):
     return m.chat.type == enums.ChatType.PRIVATE
 
@@ -2128,6 +2138,8 @@ async def stats_cmd(_, m):
 
 @app.on_callback_query(filters.regex(r"^sx\|"))
 async def stats_cb(_, q):
+    if await not_yours(q):
+        return
     if not can_use(q.from_user.id, q.message.chat.id):
         return await q.answer("You are not allowed to use this.", show_alert=True)
     view = q.data.split("|")[1]
@@ -2386,6 +2398,8 @@ async def close_with_command(q):
 
 @app.on_callback_query(filters.regex(r"^hp\|"))
 async def usage_cb(_, q):
+    if await not_yours(q):
+        return
     _, key, name = q.data.split("|", 2)
     if name == "close":
         await close_with_command(q)
