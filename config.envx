@@ -60,6 +60,13 @@ MIRROR_LOG_ID=
 # Default PixelDrain API key for everybody. Users can set their own in /us -> Mirror Settings.
 PIXELDRAIN_KEY=
 
+# --- Google Drive / RClone (/mirror -up gd, GDrive links, remote:path links) ----
+# token.pickle / rclone.conf can also be put next to the bot (repo root or the data folder) or sent with /us.
+# Default Google Drive folder id for users without a token of their own (empty = My Drive).
+GDRIVE_ID=
+# 1 = users without their own token.pickle use the owner's / the bot's token (like WZML-X), 0 = only their own
+GDRIVE_SHARED=1
+
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━  LIMITS  ━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 0 = unlimited (default). The owner is never limited.

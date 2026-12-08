@@ -24,6 +24,13 @@ RUN (echo "deb http://deb.debian.org/debian bookworm non-free" > /etc/apt/source
     rm -rf /var/lib/apt/lists/*; \
     (command -v unrar >/dev/null 2>&1 && echo "unrar OK") || echo "WARNING: unrar not installed (bsdtar/7z only)"
 
+# rclone: download from / upload to your own cloud remotes (GDrive, OneDrive ...). Official build, Debian package as fallback.
+RUN apt-get update && apt-get install -y --no-install-recommends unzip \
+    && (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1 \
+        || apt-get install -y --no-install-recommends rclone >/dev/null 2>&1 || true) \
+    && rm -rf /var/lib/apt/lists/*; \
+    (command -v rclone >/dev/null 2>&1 && rclone version | head -1) || echo "WARNING: rclone not installed (GDrive token mirror still works)"
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

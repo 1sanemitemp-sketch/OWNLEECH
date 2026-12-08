@@ -30,7 +30,9 @@ import yt_dlp
 import config as C
 import db
 import fastupload
+import gdrive as G
 import limits
+import rclone as RC
 import rename_utils as R
 import settings as S
 import statsui
@@ -272,6 +274,7 @@ def guess_name(link, new_name=None):
 
 
 TASK_SEQ = itertools.count(1)
+OUT_MODE = {"leech": "Leech", "pd": "PixelDrain", "gd": "GDrive", "rc": "RClone"}
 
 
 class Task:
@@ -301,7 +304,9 @@ class Task:
         self.password = None
         self.extractor = "7z"
         self.dests = dests
-        self.mode = mode  # leech | pd (PixelDrain uphoster)
+        self.mode = mode  # leech | pd (PixelDrain) | gd (Google Drive) | rc (rclone)
+        self.gd_token = None  # token file used by the Drive upload
+        self.rc = None  # (rclone.conf, remote, path) of the rclone upload
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
         self.status = "Download"
         self.capnames = {}
@@ -332,6 +337,8 @@ async def load_versions():
         "ffmpeg": (["ffmpeg", "-version"], r"ffmpeg version (\S+)"),
         "python": (["python3", "--version"], r"Python ([\d.]+)"),
     }
+    if RC.available():
+        specs["rclone"] = (["rclone", "version"], r"rclone v([\d.]+)")
     if UNRAR:
         specs["unrar"] = ([UNRAR], r"UNRAR ([\d.]+)")
     if BSDTAR:
@@ -358,6 +365,10 @@ def engine_label(t):
     """Engine of the stage the task is in right now, with its real version (WZML-X: Aria2 / 7z / ffmpeg / WzPyro)."""
     st = t.status
     if st.startswith("Download"):
+        if t.engine == "GDrive":
+            return "Google Drive API"
+        if t.engine == "RClone":
+            return f"RClone v{VERSIONS.get('rclone', 'N/A')}"
         return f"yt-dlp v{VERSIONS.get('yt-dlp', 'N/A')}" if t.engine == "yt-dlp" else f"Aria2 v{VERSIONS.get('aria2', 'N/A')}"
     if st.startswith("Extract"):
         return f"{t.extractor} v{VERSIONS.get(t.extractor, 'N/A')}"
@@ -365,8 +376,8 @@ def engine_label(t):
         return f"7z v{VERSIONS.get('7z', 'N/A')}"
     if st.startswith(("Metadata", "Split")):
         return f"ffmpeg v{VERSIONS.get('ffmpeg', 'N/A')}"
-    if t.mode == "pd" and st.startswith("Upload"):
-        return "Uphoster"
+    if t.mode != "leech" and st.startswith("Upload"):
+        return {"gd": "Google Drive API", "rc": f"RClone v{VERSIONS.get('rclone', 'N/A')}"}.get(t.mode, "Uphoster")
     return LIB_LABEL
 
 
@@ -404,7 +415,7 @@ def render(t, n=None):
         f"┠ <b>Time</b> → <i>{U.htime(eta)} of {U.htime(elapsed + eta)} ( {U.htime(elapsed)} )</i>\n"
         f"┠ <b>Engine</b> → <i>{engine_label(t)}</i>\n"
         f"┠ <b>In Mode</b> → <i>#{html.escape(t.engine)}</i>\n"
-        f"┠ <b>Out Mode</b> → <i>#{'PixelDrain' if t.mode == 'pd' else 'Leech'}</i>\n"
+        f"┠ <b>Out Mode</b> → <i>#{OUT_MODE.get(t.mode, 'Leech')}</i>\n"
         f"<b>┖ Stop</b> → <i>/c{SUF}_{t.id}</i>"
     )
 
@@ -696,9 +707,11 @@ async def dl_ytdlp(t):
     t.engine = "yt-dlp"
     try:
         await asyncio.to_thread(ytdl_sync, t)
-    except Exception:
+    except Exception as e:
         if t.cancel:
             raise Cancelled
+        if isinstance(e, TypeError):  # a broken extractor of yt-dlp (not your link): give a readable reason
+            raise RuntimeError("yt-dlp could not read this link (extractor error). Try another link or update the bot.")
         raise
 
 
@@ -745,7 +758,80 @@ async def probe(link):
         return True, None
 
 
+async def dl_gdrive(t):
+    """Google Drive link: your token.pickle -> your rclone Drive -> the bot's token -> public link."""
+    t.engine = "GDrive"
+    fid, hint = G.parse_link(t.link)
+    check = lambda total: over_limit(t, total, "direct")  # noqa: E731
+    last = None
+
+    def clean():
+        shutil.rmtree(t.dir, ignore_errors=True)
+        os.makedirs(t.dir, exist_ok=True)
+
+    try:
+        for label, path in S.gd_tokens(t.uid):
+            try:
+                with open(path, "rb") as fh:
+                    tok = G.Token(fh.read(), label)
+                await G.download(t, tok, fid, hint, check)
+                return
+            except G.NoAccess as e:
+                last = e
+                clean()
+            except (ValueError, OSError) as e:
+                last = RuntimeError(f"{label}: {e}")
+        confs = [p for p in (S.rclone_of(t.uid), S.global_file("rclone.conf") if C.GDRIVE_SHARED else None) if p]
+        for conf in confs:
+            remote = RC.drive_remote(conf) if RC.available() else None
+            if not remote:
+                continue
+            try:
+                await RC.gd_download(t, conf, remote, fid, G.Meter(t), check)
+                return
+            except RC.RcloneError as e:
+                last = e
+                clean()
+        if not hint:  # a public file needs no account
+            try:
+                await G.download_public(t, fid, check)
+                return
+            except G.NoAccess as e:
+                last = last or e
+                clean()
+    except (G.Cancelled, RC.Cancelled):
+        raise Cancelled
+    except G.GDError as e:
+        raise RuntimeError(str(e))
+    raise RuntimeError(
+        f"Cannot open this Google Drive link ({str(last or 'private or not found')[:160]}). "
+        "If it is private, set your token.pickle or an rclone.conf with a Drive remote in /us -> Mirror Settings."
+    )
+
+
+async def dl_rclone(t, ref):
+    """remote:path or mrcc:remote:path -> download with the user's rclone.conf."""
+    t.engine = "RClone"
+    mrcc, remote, path = ref
+    conf = S.rclone_conf(t.uid, remote, mrcc)
+    if not RC.available():
+        raise RuntimeError("rclone is not installed in this bot image (rebuild with the new Dockerfile).")
+    if not conf or remote not in RC.remotes(conf):
+        raise RuntimeError(f"RClone remote '{remote}' was not found. Send your rclone.conf in /us -> Mirror Settings.")
+    try:
+        await RC.download(t, conf, RC.ref_text(remote, path), G.Meter(t), lambda n: over_limit(t, n, "direct"))
+    except RC.Cancelled:
+        raise Cancelled
+    except RC.RcloneError as e:
+        raise RuntimeError(f"RClone: {e}")
+
+
 async def download(t):
+    if G.is_gdrive(t.link):
+        return await dl_gdrive(t)
+    ref = None if t.link.lower().startswith(("http://", "https://", "magnet:")) else RC.split_ref(t.link)
+    if ref:
+        return await dl_rclone(t, ref)
     direct, real = await probe(t.link)
     if real:
         log.info("task %s: server file name = %r", t.id, real)
@@ -1440,6 +1526,48 @@ async def finish_pd(t, files, results, list_id):
     spawn(log_send("mirror", f"➲  <b><u>PixelDrain Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {main}"))
 
 
+async def cloud_upload(t, files):
+    """Mirror to Google Drive (mode gd) or to an rclone remote (mode rc)."""
+    t.engine = t.engine if t.engine != "-" else "Direct"
+    meter = G.Meter(t)
+    t.done = t.speed = t._c = 0
+    try:
+        if t.mode == "gd":
+            with open(t.gd_token, "rb") as fh:
+                tok = G.Token(fh.read())
+            entries, main = await G.upload(t, tok, files, S.gd_folder(t.uid))
+            rows = [[B("☁️ GDrive Link", url=main, style=GREEN)]]
+            lines = "\n".join(
+                f'{i}. <a href="{u}">{html.escape(n)}</a>' for i, (n, u) in enumerate(entries[:10], 1)
+            )
+            service = "Google Drive"
+        else:
+            conf, remote, path = t.rc
+            entries, main = await RC.upload(t, conf, files, remote, path, meter)
+            url = await RC.link(conf, main)
+            rows = [[B("☁️ Cloud Link", url=url, style=GREEN)]] if url.startswith("http") else None
+            lines = "\n".join(f"{i}. <code>{html.escape(r)}</code>" for i, (_, r) in enumerate(entries[:10], 1))
+            service = f"RClone ({remote})"
+    except (G.Cancelled, RC.Cancelled):
+        raise Cancelled
+    except RC.RcloneError as e:
+        raise RuntimeError(f"RClone: {e}")
+    total = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    text = (
+        f"✅ <b>{service} Upload Completed</b>\n\n"
+        f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
+        f"┌ <b>Size</b> : {U.hsize(total)}\n"
+        f"├ <b>Files</b> : {len(files)}\n"
+        f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
+        f"├ <b>Service</b> : {service}\n"
+        f"└ <b>By</b> : {t.mention}\n\n"
+        f"<b>Files :</b>\n{lines}"
+    )
+    await notify(t, text, rows)
+    where = main if main.startswith("http") else html.escape(main)
+    spawn(log_send("mirror", f"➲  <b><u>{service} Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {where}"))
+
+
 def md5_of(path):
     h = hashlib.md5()
     with open(path, "rb") as fp:
@@ -1706,7 +1834,7 @@ def stop_block(t, title, reason):
         f"┠ <b>Task Size</b> → {U.hsize(total)}\n"
         f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
         f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #{'PixelDrain' if t.mode == 'pd' else 'Leech'}\n"
+        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Leech')}\n"
         f"┖ <b>Task By</b> → {t.mention}"
     )
 
@@ -1781,13 +1909,17 @@ async def run_task(t):
         files = await smart_names(t, files, s, auto=True)  # your saved Auto Rename (or -ar) always runs, -n only names the download
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
-        if t.mode != "pd":
+        if t.mode == "leech":
             files = fit_names(t, files, S.split_limit(s))
         if t.mode == "pd":  # PixelDrain has no 2 GB limit: no splitting, no Telegram upload
             t.final_name = os.path.basename(files[0]) if len(files) == 1 else t.name
             await up_wait(t)
             results, list_id = await pd_upload(t, files)
             return await finish_pd(t, files, results, list_id)
+        if t.mode in ("gd", "rc"):  # Google Drive / rclone: no size limit either
+            t.final_name = os.path.basename(files[0]) if len(files) == 1 else t.name
+            await up_wait(t)
+            return await cloud_upload(t, files)
         limit = S.split_limit(s)
         final = []
         for f in files:
@@ -1822,19 +1954,19 @@ async def run_task(t):
 
 
 # ------------------------------------------------------------------ command parsing
-FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar"}
+FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar", "-up"}
 
 
 def parse(tokens):
     link = None
     z = e = pd = False
-    name = thumb = pw = ar = None
+    name = thumb = pw = ar = up = None
     i = 0
 
     def password_after(i):
         """Optional password right after -e / -z (like WZML-X): the next token when it is not a flag or a link."""
         nxt = tokens[i + 1] if i + 1 < len(tokens) else None
-        if nxt and not nxt.startswith("-") and not nxt.startswith(("http://", "https://", "magnet:")):
+        if nxt and not nxt.startswith("-") and not nxt.startswith(("http://", "https://", "magnet:", "mrcc:")):
             return nxt
         return None
 
@@ -1866,13 +1998,16 @@ def parse(tokens):
                 i += 1
             ar = " ".join(parts) or None
             continue
+        elif tk == "-up":
+            i += 1
+            up = tokens[i] if i < len(tokens) else ""
         elif tk == "-t":
             i += 1
             thumb = tokens[i] if i < len(tokens) else None
         elif (tk.startswith("http://") or tk.startswith("https://") or tk.startswith("magnet:")) and not link:
             link = tk
         i += 1
-    return link, z, e, name, thumb, pd, pw, ar
+    return link, z, e, name, thumb, pd, pw, ar, up
 
 
 def _c(name, short=None):
@@ -1884,7 +2019,7 @@ def help_text(owner=False):
     lines = [
         "<b>NOTE:</b> Try each command without any argument to see more details.\n",
         f"{_c('leech', 'l')}: Start leeching to Telegram.",
-        f"{_c('mirror', 'm')}: Mirror a link, use <code>-pd</code> for PixelDrain.",
+        f"{_c('mirror', 'm')}: Mirror a link: <code>-up gd</code> GDrive, <code>-up rcl</code> RClone, <code>-pd</code> PixelDrain.",
         f"{_c('usetting', 'us')}: User settings.",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
@@ -1907,7 +2042,7 @@ def help_text(owner=False):
 
 USER_COMMANDS = [
     ("leech", "Leech a link to Telegram • short: /l"),
-    ("mirror", "Mirror a link (-pd = PixelDrain) • short: /m"),
+    ("mirror", "Mirror to GDrive / RClone / PixelDrain • short: /m"),
     ("usetting", "Open your settings • short: /us"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
@@ -2301,7 +2436,10 @@ async def notify_pm(m, link):
             app,
             m.from_user.id,
             "➲ <b><u>Task Started :</u></b>\n┃\n"
-            f"┖ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>",
+            + (
+                f"┖ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>"
+                if link.lower().startswith(("http://", "https://")) else f"┖ <b>Link:</b> <code>{html.escape(link)}</code>"
+            ),
         )
         delay = limits.get("msg_del")
         if delay and sent is not None:
@@ -2310,6 +2448,61 @@ async def notify_pm(m, link):
     except Exception as e:  # noqa: BLE001 - user never started the bot / blocked it
         log.info("cannot PM %s: %r", m.from_user.id, e)
         return False
+
+
+MIRROR_HELP = (
+    "<b>Choose where to mirror:</b>\n"
+    "<code>-up gd</code> Google Drive (your token.pickle)\n"
+    "<code>-up rcl</code> or <code>-up remote:path</code> RClone\n"
+    "<code>-pd</code> PixelDrain\n\n"
+    "Set them up in /us → Mirror Settings (Token Pickle, GDrive ID, RClone, RClone Path, PixelDrain)."
+)
+
+
+def mirror_dest(uid, up, pd):
+    """Where /mirror uploads. Returns (mode, data) or (None, error text)."""
+    s = S.get(uid)
+    up = (up or "").strip()
+    kind = path = None
+    if pd or up.lower() in ("pd", "pixeldrain"):
+        kind = "pd"
+    elif up.lower() in ("gd", "gdrive", "drive"):
+        kind = "gd"
+    elif up.lower() in ("rcl", "rc", "rclone"):
+        kind, path = "rc", s["rcpath"]
+    elif up and RC.split_ref(up):
+        kind, path = "rc", up
+    elif up:
+        return None, f"❌ Unknown <code>-up</code> value <code>{html.escape(up)}</code>.\n\n{MIRROR_HELP}"
+    else:  # default upload from /us, else the first service that is set up
+        pref = s["updest"]
+        has = {
+            "gd": bool(S.gd_tokens(uid)), "rc": bool(s["rcpath"] and (S.rclone_of(uid) or S.global_file("rclone.conf"))),
+            "pd": bool(S.pd_key(uid)),
+        }
+        kind = pref if pref and has.get(pref) else next((k for k in ("gd", "rc", "pd") if has[k]), None)
+        if kind is None:
+            return None, "❌ <b>No mirror destination set up.</b>\n\n" + MIRROR_HELP
+        path = s["rcpath"]
+    if kind == "pd":
+        if not S.pd_key(uid):
+            return None, "❌ No PixelDrain API key.\nSet it in /us → Mirror Settings → PixelDrain Tools → PixelDrain Key."
+        return "pd", None
+    if kind == "gd":
+        tokens = S.gd_tokens(uid)
+        if not tokens:
+            return None, "❌ No Google token.\nSend your token.pickle in /us → Mirror Settings → Token Pickle."
+        return "gd", tokens[0][1]
+    if not RC.available():
+        return None, "❌ rclone is not installed in this bot image. Rebuild it with the new Dockerfile."
+    ref = RC.split_ref(path or "")
+    if not ref:
+        return None, "❌ No RClone path.\nSet it in /us → Mirror Settings → RClone Path (like <code>gdrive:Mirror</code>), or use <code>-up remote:path</code>."
+    mrcc, remote, sub = ref
+    conf = S.rclone_conf(uid, remote, mrcc)
+    if not conf or remote not in RC.remotes(conf):
+        return None, f"❌ RClone remote <code>{html.escape(remote)}</code> was not found. Send your rclone.conf in /us → Mirror Settings → RClone."
+    return "rc", (conf, remote, sub)
 
 
 def pick_dests(m, s):
@@ -2326,7 +2519,9 @@ USAGE_MAIN = (
     "<b>NOTE:</b>\n"
     "1. Direct links and yt-dlp supported sites work. Torrents / magnets are not supported.\n"
     "2. In a group the files always arrive in your bot PM.\n"
-    "3. Use <b>-pd</b> to upload to PixelDrain instead of Telegram."
+    "3. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
+    "<code>remote:path</code> / <code>mrcc:remote:path</code> of your rclone.conf work too.\n"
+    "4. /mirror uploads with <b>-up gd</b> (Google Drive), <b>-up rcl</b> or <b>-up remote:path</b> (RClone) or <b>-pd</b> (PixelDrain)."
 )
 USAGE = {
     "New-Name": (
@@ -2356,6 +2551,18 @@ USAGE = {
     "PixelDrain": (
         "<b>PixelDrain</b>: -pd\n\n/cmd link -pd\n"
         "Uploads the file to PixelDrain with your API key (set it in /us). File names stay exactly as they are."
+    ),
+    "GDrive": (
+        "<b>Google Drive</b>: -up gd\n\n/cmd link -up gd\n"
+        "Uploads to your Google Drive. Send your token.pickle in /us -> Mirror Settings -> Token Pickle "
+        "and (optional) the folder in GDrive ID. Drive links (also private ones) can be leeched or mirrored: "
+        "your token.pickle or the Drive remote of your rclone.conf opens them."
+    ),
+    "RClone": (
+        "<b>RClone</b>: -up rcl | -up remote:path\n\n/cmd link -up gdrive:Mirror\n"
+        "/cmd mrcc:gdrive:Movies/film.mkv  (leech a path of YOUR rclone.conf)\n"
+        "Send your rclone.conf in /us -> Mirror Settings -> RClone and set the RClone Path. "
+        "<code>mrcc:</code> always uses your own config; without it the bot's rclone.conf is used first."
     ),
     "Leech-Type": (
         "<b>Leech as Document/Media</b>\n\nSet it in /us -> Leech -> Upload type. "
@@ -2454,28 +2661,29 @@ async def launch(m, mode="leech", tokens=None):
         if sent is not None:
             spawn(auto_delete(sent, 90))
         return
-    link, z, e, name, thumb, pd, pw, ar = parse(tokens)
+    link, z, e, name, thumb, pd, pw, ar, up = parse(tokens)
     key = "mirror" if mode == "mirror" else "leech"
+    if not link:  # remote:path / mrcc:remote:path of the user's (or the bot's) rclone.conf
+        for tk in tokens:
+            ref = None if tk.startswith("-") or tk in (up, thumb, name, ar) else RC.split_ref(tk)
+            if ref:
+                conf = S.rclone_conf(m.from_user.id, ref[1], ref[0])
+                if conf and ref[1] in RC.remotes(conf):
+                    link = tk
+                    break
     if not link:
         return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
+    dest = None
     if mode == "mirror":
-        if not pd:
-            return await reply(
-                m,
-                "❌ <b>No destination.</b> Add <code>-pd</code> to upload to PixelDrain:\n"
-                f"<code>/m{SUF} link -pd</code>",
-            )
-        mode = "pd"
-    elif pd:
-        return await reply(m, f"❌ <code>-pd</code> works with <code>/m{SUF}</code>, not with /leech.")
+        mode, dest = mirror_dest(m.from_user.id, up, pd)
+        if mode is None:
+            return await reply(m, dest)
+    elif pd or up:
+        return await reply(m, f"❌ <code>-pd</code> and <code>-up</code> work with <code>/m{SUF}</code>, not with /leech.")
     if link.startswith("magnet:") or link.lower().split("?")[0].endswith(".torrent"):
         return await reply(m, "❌ Torrent / magnet links are not supported.")
 
     uid = m.from_user.id
-    if mode == "pd" and not S.pd_key(uid):
-        return await reply(
-            m, "❌ No PixelDrain API key.\nSet it in /us → Mirror Settings → PixelDrain Tools → PixelDrain Key."
-        )
     if uid != C.OWNER_ID:  # the owner has no limits at all
         daily = limits.get("daily")
         if daily and S.daily_used(uid) >= daily:
@@ -2495,19 +2703,27 @@ async def launch(m, mode="leech", tokens=None):
     t = Task(m, link, z, e, name, thumb, dests, mode)
     t.rename_tpl = ar or ""
     t.password = pw
+    if mode == "gd":
+        t.gd_token = dest
+    elif mode == "rc":
+        t.rc = dest
     TASKS[t.id] = t
-    started = "PixelDrain Mirror" if mode == "pd" else "Leech"
+    started = f"{OUT_MODE[mode]} Mirror" if mode != "leech" else "Leech"
     try:
         msg_link = f"<a href='{html.escape(m.link, quote=True)}'>Click Here</a>"
     except Exception:  # noqa: BLE001
         msg_link = "N/A"
+    shown = (
+        f"<a href='{html.escape(link, quote=True)}'>Click Here</a>"
+        if link.lower().startswith(("http://", "https://")) else f"<code>{html.escape(link)}</code>"
+    )
     spawn(
         log_send(
-            "mirror" if mode == "pd" else "links",
+            "mirror" if mode != "leech" else "links",
             f"➲  <b><u>{started} Started:</u></b>\n ┃\n"
             f" ┠ <b>User :</b> {m.from_user.mention} ( #ID{uid} )\n"
             f" ┠ <b>Message Link :</b> {msg_link}\n"
-            f" ┗ <b>Link:</b> <a href='{html.escape(link, quote=True)}'>Click Here</a>",
+            f" ┗ <b>Link:</b> {shown}",
         )
     )
     t.job = spawn(run_task(t))
@@ -2878,8 +3094,12 @@ async def _us_cb(_, q):
     elif act == "cyc":
         key, target = args
         cur = S.get(uid)[key]
-        idx = S.SHOT_STEPS.index(cur) if cur in S.SHOT_STEPS else 0
-        S.put(uid, key, S.SHOT_STEPS[(idx + 1) % len(S.SHOT_STEPS)])
+        if key == "updest":  # Mirror default: Auto -> GDrive -> RClone -> PixelDrain
+            order = S.UPDEST_ORDER
+            S.put(uid, key, order[(order.index(cur) + 1) % len(order)] if cur in order else "")
+        else:
+            idx = S.SHOT_STEPS.index(cur) if cur in S.SHOT_STEPS else 0
+            S.put(uid, key, S.SHOT_STEPS[(idx + 1) % len(S.SHOT_STEPS)])
     elif act == "set":
         key, value, target = args
         if key == "font" and value in U.FONTS:
@@ -2970,6 +3190,23 @@ async def pending_h(_, m):
             S.delete_rclone(uid)
             PENDING[uid] = p
             return await reply(m, "❌ That does not look like an rclone.conf (no <code>[remote]</code> section).")
+    elif kind == "gdtoken":
+        if not m.document:
+            PENDING[uid] = p
+            return await reply(m, "❌ Please send the <code>token.pickle</code> (or <code>token.json</code>) file.")
+        path = str(S.GDTOKEN / f"{uid}.pickle")
+        await m.download(file_name=path)
+        try:
+            with open(path, "rb") as fh:
+                G.parse_token(fh.read())
+            bad = None
+        except (ValueError, OSError) as e:
+            bad = str(e)
+        if bad:
+            S.delete_gdtoken(uid)
+            PENDING[uid] = p
+            return await reply(m, f"❌ That token cannot be used: {html.escape(bad)}.")
+        S.sync_gdtoken(uid)
     else:
         result = S.set_direct(uid, kind, (m.text or "").strip())
         if result.startswith("❌"):

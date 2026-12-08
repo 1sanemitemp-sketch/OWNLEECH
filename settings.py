@@ -34,6 +34,8 @@ THUMBS = DATA / "thumbs"
 THUMBS.mkdir(parents=True, exist_ok=True)
 RCLONE = DATA / "rclone"
 RCLONE.mkdir(parents=True, exist_ok=True)
+GDTOKEN = DATA / "gdtoken"
+GDTOKEN.mkdir(parents=True, exist_ok=True)
 DB = DATA / "users.json"
 PERSISTENT = os.path.ismount(str(DATA))
 
@@ -58,6 +60,8 @@ if db.init():  # MongoDB is the source of truth when DATABASE_URL is set
         (THUMBS / f"{_uid}_hd.jpg").write_bytes(_blob)
     for _uid, _blob in db.files_all("rclone").items():
         (RCLONE / f"{_uid}.conf").write_bytes(_blob)
+    for _uid, _blob in db.files_all("gdtoken").items():
+        (GDTOKEN / f"{_uid}.pickle").write_bytes(_blob)
 
 DEFAULT = {
     "as_doc": False,  # False = Media, True = Document
@@ -79,6 +83,9 @@ DEFAULT = {
     "smeta": "",  # subtitle stream metadata
     "rmeta": False,  # remove ALL metadata
     "pdkey": "",  # PixelDrain API key
+    "gdid": "",  # Google Drive folder id for /mirror -up gd
+    "rcpath": "",  # rclone destination for /mirror -up rcl, like  gdrive:Mirror
+    "updest": "",  # default upload of /mirror: gd | rc | pd ("" = first one that is set up)
 }
 INTERNAL = ("daily", "last_used")  # bookkeeping, never reset
 
@@ -117,7 +124,7 @@ def has_changes(uid):
     cur = USERS.get(str(uid), {})
     if any(k in DEFAULT and cur[k] != DEFAULT[k] for k in cur):
         return True
-    return bool(thumb_of(uid) or rclone_of(uid))
+    return bool(thumb_of(uid) or rclone_of(uid) or gdtoken_of(uid))
 
 
 def reset(uid):
@@ -131,6 +138,7 @@ def reset(uid):
     _save()
     delete_thumb(uid)
     delete_rclone(uid)
+    delete_gdtoken(uid)
 
 
 # ----------------------------------------------------------------- files
@@ -214,9 +222,72 @@ def delete_rclone(uid):
     db.file_del("rclone", uid)
 
 
+def gdtoken_of(uid):
+    p = GDTOKEN / f"{uid}.pickle"
+    return str(p) if p.exists() else None
+
+
+def delete_gdtoken(uid):
+    p = GDTOKEN / f"{uid}.pickle"
+    if p.exists():
+        p.unlink()
+    db.file_del("gdtoken", uid)
+
+
+def sync_gdtoken(uid):
+    if db.ENABLED and gdtoken_of(uid):
+        db.file_set("gdtoken", uid, Path(gdtoken_of(uid)).read_bytes())
+
+
+def global_file(name):
+    """token.pickle / rclone.conf the owner put next to the bot (repo root or the data folder), like WZML-X."""
+    for p in (DATA / name, Path(name), Path(__file__).resolve().parent / name):
+        if p.exists():
+            return str(p)
+    return None
+
+
+def gd_tokens(uid):
+    """Google tokens to try for ``uid``: [(label, path)] - your own first, then the owner's / the bot's one."""
+    out = []
+    if gdtoken_of(uid):
+        out.append(("your token", gdtoken_of(uid)))
+    if C.GDRIVE_SHARED or uid == C.OWNER_ID:
+        shared = (gdtoken_of(C.OWNER_ID) if C.OWNER_ID and uid != C.OWNER_ID else None) or global_file("token.pickle")
+        if shared and shared not in [p for _, p in out]:
+            out.append(("bot token", shared))
+    return out
+
+
+def gd_folder(uid):
+    """Folder id mirrors go to: your GDrive ID, else the owner's GDRIVE_ID (bot token), else your My Drive."""
+    own = (get(uid)["gdid"] or "").strip()
+    if own:
+        return own
+    if not gdtoken_of(uid) and C.GDRIVE_ID:
+        return C.GDRIVE_ID
+    return "root"
+
+
+def rclone_conf(uid, remote=None, mrcc=False):
+    """rclone.conf to use: yours for ``mrcc:`` links, else the bot's one when it has the remote, else yours."""
+    mine, shared = rclone_of(uid), global_file("rclone.conf")
+    if mrcc:
+        return mine
+    import rclone as _r
+    if shared and (remote is None or remote in _r.remotes(shared)):
+        return shared
+    return mine
+
+
 def pd_key(uid):
     """PixelDrain API key: the user's own, else the owner's PIXELDRAIN_KEY variable."""
     return (get(uid)["pdkey"] or C.PIXELDRAIN_KEY or "").strip()
+
+
+def folder_id_of(text):
+    import gdrive as _g
+    return _g.folder_id(text)
 
 
 def _mask(key):
@@ -396,6 +467,22 @@ MENUS = {
         "desc": "Your PixelDrain API key. Used by /mirror -pd (/m -pd) to upload files to PixelDrain",
         "ask": 'Send your PixelDrain API key.\nGet it from <a href="https://pixeldrain.com/user/api_keys">pixeldrain.com/user/api_keys</a>',
     },
+    "gdtoken": {
+        "title": "Google Drive Token", "label": "Token.pickle", "set": "Set Token Pickle", "back": "mirror",
+        "desc": "Your Google token (token.pickle or token.json). It lets the bot download your private Drive files "
+        "and mirror to your own Drive",
+        "ask": "Send your <code>token.pickle</code> (or <code>token.json</code>) file.",
+    },
+    "gdid": {
+        "title": "Google Drive Folder", "label": "GDrive ID", "set": "Set GDrive ID", "back": "mirror",
+        "desc": "Folder where <code>/mirror -up gd</code> uploads. Folder ID or folder link, <code>root</code> = My Drive",
+        "ask": "Send the Google Drive folder ID or the folder link.",
+    },
+    "rcpath": {
+        "title": "RClone Path", "label": "RClone Path", "set": "Set RClone Path", "back": "mirror",
+        "desc": "Where <code>/mirror -up rcl</code> uploads: remote name from your rclone.conf and a path",
+        "ask": "Send the path, e.g. <code>gdrive:Mirror</code> or <code>onedrive:Movies/New</code>",
+    },
     "rclone": {
         "title": "RClone Settings", "label": "RClone.Conf File", "set": "Set RClone", "back": "mirror",
         "desc": "RClone is a command-line program to sync files and directories to and from different "
@@ -410,6 +497,8 @@ def _menu_value(uid, kind, s):
         return "Exists" if thumb_of(uid) else "Not Exists"
     if kind == "rclone":
         return "Exists" if rclone_of(uid) else "Not Exists"
+    if kind == "gdtoken":
+        return "Exists" if gdtoken_of(uid) else "Not Exists"
     return _val(s[kind], 1500, secret=(kind == "pdkey"))
 
 
@@ -418,6 +507,8 @@ def _menu_exists(uid, kind, s):
         return bool(thumb_of(uid))
     if kind == "rclone":
         return bool(rclone_of(uid))
+    if kind == "gdtoken":
+        return bool(gdtoken_of(uid))
     return bool(s[kind])
 
 
@@ -459,6 +550,8 @@ def clear_value(uid, kind):
         delete_thumb(uid)
     elif kind == "rclone":
         delete_rclone(uid)
+    elif kind == "gdtoken":
+        delete_gdtoken(uid)
     else:
         put(uid, kind, "")
 
@@ -518,7 +611,7 @@ def _main(uid, s, user):
     rows = [
         [
             B(T("Universal Settings", _set(s, "ytopts", "mediainfo")), cb(uid, "go", "uni"), GREEN),
-            B(T("Mirror Settings", bool(s["pdkey"] or rclone_of(uid))), cb(uid, "go", "mirror"), GREEN),
+            B(T("Mirror Settings", bool(s["pdkey"] or rclone_of(uid) or gdtoken_of(uid))), cb(uid, "go", "mirror"), GREEN),
         ],
         [
             B(
@@ -573,18 +666,34 @@ def _universal(uid, s, user):
     return text, rows
 
 
+UPDEST = {"": "Auto", "gd": "Google Drive", "rc": "RClone", "pd": "PixelDrain"}
+UPDEST_ORDER = ["", "gd", "rc", "pd"]
+
+
 def _mirror(uid, s, user):
     text = (
         "⌬ <b>Mirror/Clone Settings :</b>\n"
         f"┟ <b>Name</b> → {_tag(uid, user)}\n"
         "┃\n"
+        f"┠ <b>Default Upload</b> → {UPDEST.get(s['updest'], 'Auto')}\n"
+        f"┠ <b>Token Pickle</b> → {'Exists' if gdtoken_of(uid) else ('Bot token' if gd_tokens(uid) else 'Not Exists')}\n"
+        f"┠ <b>GDrive ID</b> → {_val(s['gdid'] or (C.GDRIVE_ID if not gdtoken_of(uid) else ''))}\n"
         f"┠ <b>RClone Config</b> → {'Exists' if rclone_of(uid) else 'Not Exists'}\n"
+        f"┠ <b>RClone Path</b> → {_val(s['rcpath'])}\n"
         f"┖ <b>PixelDrain Key</b> → {_val(s['pdkey'] or C.PIXELDRAIN_KEY, secret=True)}"
     )
     rows = [
         [
+            B(T("Token Pickle", bool(gdtoken_of(uid))), cb(uid, "go", "m_gdtoken"), GREEN),
+            B(T("GDrive ID", bool(s["gdid"])), cb(uid, "go", "m_gdid"), GREEN),
+        ],
+        [
             B(T("RClone", bool(rclone_of(uid))), cb(uid, "go", "m_rclone"), GREEN),
+            B(T("RClone Path", bool(s["rcpath"])), cb(uid, "go", "m_rcpath"), GREEN),
+        ],
+        [
             B(T("PixelDrain Tools", bool(s["pdkey"])), cb(uid, "go", "pixeldrain"), GREEN),
+            B(f"Default: {UPDEST.get(s['updest'], 'Auto')}", cb(uid, "cyc", "updest", "mirror"), GREEN),
         ],
         _tail(uid, "main"),
     ]
@@ -748,7 +857,7 @@ def _split(uid, s, user):
 # ----------------------------------------------------------------- direct set: /us -s key value
 KEYS_HELP = (
     "thumb, prefix, suffix, remove, replace, caption, font, rename, mode, split, equal, shots, "
-    "mediainfo, ytopts, meta, vmeta, ameta, smeta, rmeta, pdkey, reset"
+    "mediainfo, ytopts, meta, vmeta, ameta, smeta, rmeta, pdkey, gdid, rcpath, updest, reset"
 )
 
 
@@ -771,6 +880,9 @@ SET_USAGE = (
     "┠ <b>meta</b> / <b>vmeta</b> / <b>ameta</b> / <b>smeta</b> → <code>key=value|key2=value2</code>\n"
     "┠ <b>ytopts</b> → yt-dlp options\n"
     "┠ <b>pdkey</b> → PixelDrain API key\n"
+    "┠ <b>gdid</b> → Google Drive folder id / link for mirrors\n"
+    "┠ <b>rcpath</b> → rclone destination like <code>gdrive:Mirror</code>\n"
+    "┠ <b>updest</b> → default mirror upload: gd | rc | pd | auto\n"
     "┖ <b>reset</b> → reset everything\n\n"
     "<b>Examples</b>\n"
     "<code>/us -s font bold</code>\n"
@@ -808,6 +920,19 @@ def set_direct(uid, key, value):
         put(uid, key, "" if clear else value)
     elif key == "pdkey":
         put(uid, "pdkey", "" if clear else value)
+    elif key == "gdid":
+        fid = "" if clear else folder_id_of(value)
+        if not clear and not fid:
+            return "❌ Send a Google Drive folder ID or folder link (or <code>root</code>)."
+        put(uid, "gdid", fid)
+    elif key == "rcpath":
+        if not clear and not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_. -]*:", value):
+            return "❌ Use <code>remote:path</code>, e.g. <code>gdrive:Mirror</code>"
+        put(uid, "rcpath", "" if clear else value.strip())
+    elif key == "updest":
+        if not clear and value.lower() not in ("gd", "rc", "pd", "auto"):
+            return "❌ Use <code>gd</code>, <code>rc</code>, <code>pd</code> or <code>auto</code>"
+        put(uid, "updest", "" if clear or value.lower() == "auto" else value.lower())
     elif key == "rmeta":
         if value.lower() not in ("on", "off", "true", "false", "1", "0"):
             return "❌ Use <code>on</code> or <code>off</code>"

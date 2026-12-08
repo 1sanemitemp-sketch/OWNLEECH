@@ -128,3 +128,20 @@ once a day: the bot then updates itself from GitHub like `/restart` does.
 `/l link -e -t thumb_link -ar {name} {season}{episode} [{resolution}]{extension} -n name.zip`.
 It is used even when no Auto Rename is saved in `/us` and it does not change the saved one.
 `-n new name` stays the plain exact name (for the download / archive); `-n` never switches your saved Auto Rename off: it still renames the final files.
+
+## Google Drive and RClone (leech and mirror)
+**Leech / mirror FROM Google Drive**: just send the Drive link (file or folder). The bot tries, in this order: your own `token.pickle`, the Drive remote of your own `rclone.conf`, the bot's token (`GDRIVE_SHARED=1`), and finally the plain public link. Private files work as soon as you set a token or an rclone config.
+- Google Docs / Sheets / Slides are exported as `.docx` / `.xlsx` / `.pptx`, shortcuts are followed, folders keep their structure.
+- `-n new name` works for a single file, `-e` / `-z` work like for every other link.
+
+**Mirror TO Google Drive / RClone** with `/m` (`/mirror`):
+- `/m link -up gd` uploads to Google Drive (your token, folder = `GDrive ID`, default `GDRIVE_ID` or your My Drive).
+- `/m link -up rcl` or `/m link -up gdrive:Mirror` uploads with rclone (path = `RClone Path` in `/us`).
+- `/m link -pd` still uploads to PixelDrain. `/m link` alone uses **Default Upload** (button in Mirror Settings, `Auto` = the first service that is set up).
+- One file gives you its link, several files go into one folder named like the task.
+
+**RClone sources**: `/l remote:path/file.mkv` or `/l mrcc:remote:path` (your own `rclone.conf`; without `mrcc:` the bot's `rclone.conf` is used first).
+
+**Setup** (`/us` -> Mirror Settings): `Token Pickle` (send `token.pickle` or `token.json`), `GDrive ID`, `RClone` (send `rclone.conf`), `RClone Path`, `PixelDrain Tools`, `Default Upload`.
+Owner: put `token.pickle` / `rclone.conf` in the repo root (or the data folder), or set your own token in `/us` and keep `GDRIVE_SHARED=1` so everybody without a token uses yours. `GDRIVE_ID` is the default folder id. The token file is only read as data (nothing inside it is executed).
+**Redeploy with a Docker rebuild**: the Dockerfile now installs `rclone`.

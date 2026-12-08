@@ -136,6 +136,13 @@ ARIA_SECRET = os.environ.get("ARIA_SECRET", "leechsecret")
 # Default PixelDrain API key for everybody. Users can set their own in /us -> Mirror Settings.
 PIXELDRAIN_KEY = _str("PIXELDRAIN_KEY")
 
+# --- Google Drive / rclone (/mirror, GDrive links) -------------------------
+# Put token.pickle and rclone.conf next to the bot (repo root or the data folder) or send them with /us.
+# Default Drive folder id for mirrors of users who have no token of their own.
+GDRIVE_ID = _str("GDRIVE_ID")
+# True: the owner's token.pickle (or the bot's token.pickle) is also used for everybody who has no token of their own.
+GDRIVE_SHARED = _bool("GDRIVE_SHARED", True)
+
 # --- Thumbnails ------------------------------------------------------------
 # Longest side of the HD thumbnail in pixels (it is also kept under 200 KB).
 THUMB_MAX = max(160, min(_int("THUMB_MAX", 1280), 2000))
