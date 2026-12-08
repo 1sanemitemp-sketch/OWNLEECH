@@ -253,7 +253,18 @@ class LimitError(RuntimeError):
 
 
 def over_limit(t, total, key):
-    """Raise LimitError when a (non-owner) task is bigger than the engine limit or the leech limit."""
+    """Raise LimitError when the task does not fit on the disk, or (non-owner) is over the engine / leech limit."""
+    if total:
+        try:
+            free = shutil.disk_usage(C.DOWNLOAD_DIR).free
+        except OSError:
+            free = 0
+        # extracting / splitting needs more room than the download itself, so keep a safety margin
+        if free and total * 1.1 > free:
+            raise LimitError(
+                f"Not enough free disk space: this needs {U.hsize(total)} but only {U.hsize(free)} is free. "
+                "Wait for the running tasks to finish or free some space."
+            )
     if t.owner or not total:
         return
     for k in (key, "leech"):

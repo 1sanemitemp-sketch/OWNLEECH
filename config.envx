@@ -81,7 +81,7 @@ YTDLP_LIMIT=0
 UPLOAD_QUEUE=1
 OWNER_UPLOAD_QUEUE=true
 # Seconds until the "Task Started" PM is deleted (0 = keep)
-TASK_MSG_DELETE=60
+TASK_MSG_DELETE=20
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━  SPEED  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━

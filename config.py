@@ -123,7 +123,7 @@ DAILY_TASK_LIMIT = _int("DAILY_TASK_LIMIT", 0)  # tasks per user per day
 UPLOAD_QUEUE = _int("UPLOAD_QUEUE", 1)
 OWNER_UPLOAD_QUEUE = _bool("OWNER_UPLOAD_QUEUE", True)  # False = the owner is never queued
 # The "Task Started" PM is deleted after this many seconds (0 = keep it).
-TASK_MSG_DELETE = _int("TASK_MSG_DELETE", 60)
+TASK_MSG_DELETE = _int("TASK_MSG_DELETE", 20)
 UPLOAD_PARALLEL = max(1, _int("UPLOAD_PARALLEL", 1))  # files of one task uploaded at the same time
 
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/app/downloads")
