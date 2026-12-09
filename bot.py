@@ -13,6 +13,7 @@ import json
 import hashlib
 import logging
 import math
+import mimetypes
 import os
 import re
 import secrets
@@ -316,6 +317,7 @@ class Task:
         self.extractor = "7z"
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain) | gd (Google Drive) | rc (rclone)
+        self.tgmsg = None  # replied Telegram file to download (instead of a link)
         self.gd_token = None  # token file used by the Drive upload
         self.rc = None  # (rclone.conf, remote, path) of the rclone upload
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
@@ -837,7 +839,98 @@ async def dl_rclone(t, ref):
         raise RuntimeError(f"RClone: {e}")
 
 
+TG_KINDS = ("document", "video", "audio", "voice", "video_note", "animation", "photo")
+
+
+def tg_media(msg):
+    """(kind, media object) of a Telegram message that carries a file, else None."""
+    for kind in TG_KINDS:
+        media = getattr(msg, kind, None)
+        if media:
+            return kind, media
+    return None
+
+
+async def dl_telegram(t):
+    """The replied Telegram file is downloaded (like WZML-X: reply to a file with /l or /m)."""
+    t.engine = "Telegram"
+    msg = t.tgmsg
+    kind, media = tg_media(msg)
+    name = getattr(media, "file_name", None)
+    if not name:
+        ext = {"photo": ".jpg", "voice": ".ogg", "video_note": ".mp4"}.get(kind) or (
+            mimetypes.guess_extension(getattr(media, "mime_type", "") or "") or ""
+        )
+        name = f"{kind}_{msg.id}{ext}"
+    name = U.safe_filename(name)
+    if t.new_name and not t.extract and not t.zip:  # -n: the file is saved under your name
+        ext = os.path.splitext(t.new_name)[1] or os.path.splitext(name)[1]
+        name = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+    t.name = name
+    t.total = int(getattr(media, "file_size", 0) or 0)
+    over_limit(t, t.total, "direct")
+    os.makedirs(t.dir, exist_ok=True)
+    meter = G.Meter(t)
+    seen = [0]
+
+    async def progress(cur, _total):
+        try:
+            meter.add(max(cur - seen[0], 0))
+        except G.Cancelled:
+            return
+        seen[0] = cur
+
+    job = asyncio.ensure_future(msg.download(file_name=os.path.join(t.dir, name), progress=progress))
+    while not job.done():
+        if t.cancel:
+            job.cancel()
+            raise Cancelled
+        await asyncio.wait({job}, timeout=1)
+    if job.exception():
+        raise RuntimeError(f"Telegram download failed: {job.exception()}")
+    t.done = max(t.done, t.total)
+
+
+MEGA_RE = re.compile(r"^https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/", re.I)
+
+
+async def dl_mega(t):
+    """mega.nz file / folder links with megatools (megadl)."""
+    t.engine = "Mega"
+    exe = shutil.which("megadl")
+    if not exe:
+        raise RuntimeError("Mega support needs megatools: rebuild the bot image with the new Dockerfile.")
+    os.makedirs(t.dir, exist_ok=True)
+    t.name = t.name or "Mega"
+    p = await asyncio.create_subprocess_exec(
+        exe, "--no-ask-password", "--path", t.dir, t.link, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    out_task = asyncio.ensure_future(p.stdout.read())
+    try:
+        err = await RC._follow(t, p, t.dir, G.Meter(t))
+    except RC.Cancelled:
+        raise Cancelled
+    await out_task
+    if p.returncode != 0:
+        lines = [x.strip() for x in err.replace("\r", "\n").splitlines() if x.strip() and "%" not in x]
+        raise RuntimeError("Mega: " + (lines[-1] if lines else "download failed")[:300])
+    files = [os.path.join(r, n) for r, _, ns in os.walk(t.dir) for n in ns]
+    t.total = t.done = sum(os.path.getsize(f) for f in files)
+    if len(files) == 1:
+        t.name = os.path.basename(files[0])
+        if t.new_name and not t.extract and not t.zip:
+            ext = os.path.splitext(t.new_name)[1] or os.path.splitext(t.name)[1]
+            new = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+            os.replace(files[0], os.path.join(t.dir, new))
+            t.name = new
+
+
 async def download(t):
+    if t.tgmsg is not None:
+        return await dl_telegram(t)
+    if MEGA_RE.match(t.link):
+        return await dl_mega(t)
     if G.is_gdrive(t.link):
         return await dl_gdrive(t)
     ref = None if t.link.lower().startswith(("http://", "https://", "magnet:")) else RC.split_ref(t.link)
@@ -2530,9 +2623,10 @@ USAGE_MAIN = (
     "<b>NOTE:</b>\n"
     "1. Direct links and yt-dlp supported sites work. Torrents / magnets are not supported.\n"
     "2. In a group the files always arrive in your bot PM.\n"
-    "3. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
+    "3. Reply to a Telegram file with the command to leech / mirror that file. mega.nz links work too.\n"
+    "4. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
     "<code>remote:path</code> / <code>mrcc:remote:path</code> of your rclone.conf work too.\n"
-    "4. /mirror uploads with <b>-up gd</b> (Google Drive), <b>-up rcl</b> or <b>-up remote:path</b> (RClone) or <b>-pd</b> (PixelDrain)."
+    "5. /mirror uploads with <b>-up gd</b> (Google Drive), <b>-up rcl</b> or <b>-up remote:path</b> (RClone) or <b>-pd</b> (PixelDrain)."
 )
 USAGE = {
     "New-Name": (
@@ -2682,6 +2776,10 @@ async def launch(m, mode="leech", tokens=None):
                 if conf and ref[1] in RC.remotes(conf):
                     link = tk
                     break
+    tgmsg = None
+    if not link and m.reply_to_message and tg_media(m.reply_to_message):  # reply to a file: leech / mirror that file
+        tgmsg = m.reply_to_message
+        link = f"tg://file/{tgmsg.chat.id}/{tgmsg.id}"
     if not link:
         return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
     dest = None
@@ -2714,6 +2812,7 @@ async def launch(m, mode="leech", tokens=None):
     t = Task(m, link, z, e, name, thumb, dests, mode)
     t.rename_tpl = ar or ""
     t.password = pw
+    t.tgmsg = tgmsg
     if mode == "gd":
         t.gd_token = dest
     elif mode == "rc":

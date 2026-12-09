@@ -145,3 +145,7 @@ It is used even when no Auto Rename is saved in `/us` and it does not change the
 **Setup** (`/us` -> Mirror Settings): `Token Pickle` (send `token.pickle` or `token.json`), `GDrive ID`, `RClone` (send `rclone.conf`), `RClone Path`, `PixelDrain Tools`, `Default Upload`.
 Owner: put `token.pickle` / `rclone.conf` in the repo root (or the data folder), or set your own token in `/us` and keep `GDRIVE_SHARED=1` so everybody without a token uses yours. `GDRIVE_ID` is the default folder id. The token file is only read as data (nothing inside it is executed).
 **Redeploy with a Docker rebuild**: the Dockerfile now installs `rclone`.
+
+## Reply to a file, and Mega
+- Reply to any Telegram file (video, document, audio, photo ...) with `/l` or `/m` (all the usual arguments work) and the bot downloads that file, like WZML-X. A reply to a message that contains a link still uses the link.
+- `mega.nz` file and folder links are downloaded with `megatools`. **Rebuild the Docker image** (the Dockerfile installs `megatools`). Mega's own free transfer quota applies.

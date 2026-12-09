@@ -26,6 +26,7 @@ RUN (echo "deb http://deb.debian.org/debian bookworm non-free" > /etc/apt/source
 
 # rclone: download from / upload to your own cloud remotes (GDrive, OneDrive ...). Official build, Debian package as fallback.
 RUN apt-get update && apt-get install -y --no-install-recommends unzip \
+    && (apt-get install -y --no-install-recommends megatools >/dev/null 2>&1 || echo 'WARNING: megatools not installed') \
     && (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1 \
         || apt-get install -y --no-install-recommends rclone >/dev/null 2>&1 || true) \
     && rm -rf /var/lib/apt/lists/*; \
