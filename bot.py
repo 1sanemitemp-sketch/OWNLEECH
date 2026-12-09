@@ -895,12 +895,28 @@ async def dl_telegram(t):
 MEGA_RE = re.compile(r"^https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/", re.I)
 
 
+async def dl_mega_native(t):
+    """mega.nz with the built-in client: name + size at once, 8 connections, decrypted while downloading."""
+    import mega as MG  # needs the 'cryptography' package (installed from requirements.txt)
+
+    try:
+        await MG.download(t, t.link, lambda total: over_limit(t, total, "direct"))
+    except G.Cancelled:
+        raise Cancelled
+    except MG.MegaError as e:
+        raise RuntimeError(f"Mega: {e}")
+
+
 async def dl_mega(t):
-    """mega.nz file / folder links with megatools (megadl)."""
+    """mega.nz file / folder links. megatools (megadl) is the fallback when the built-in client cannot run."""
     t.engine = "Mega"
+    try:
+        return await dl_mega_native(t)
+    except ImportError:
+        log.warning("Mega: 'cryptography' is missing, using megatools (restart the bot to install requirements)")
     exe = shutil.which("megadl")
     if not exe:
-        raise RuntimeError("Mega support needs megatools: rebuild the bot image with the new Dockerfile.")
+        raise RuntimeError("Mega needs the 'cryptography' package or megatools: restart the bot (it installs requirements).")
     os.makedirs(t.dir, exist_ok=True)
     t.name = t.name or "Mega"
     p = await asyncio.create_subprocess_exec(

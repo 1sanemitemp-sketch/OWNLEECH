@@ -6,3 +6,4 @@ yt-dlp
 psutil
 pillow
 pymongo[srv]
+cryptography
