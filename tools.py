@@ -47,7 +47,7 @@ async def _megatools():
         return
     try:
         p = await asyncio.create_subprocess_shell(
-            "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends megatools",
+            "rm -f /etc/apt/sources.list.d/nonfree.list; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends megatools",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
         )
         _, err = await asyncio.wait_for(p.communicate(), 300)

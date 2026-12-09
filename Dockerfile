@@ -24,13 +24,20 @@ RUN (echo "deb http://deb.debian.org/debian bookworm non-free" > /etc/apt/source
     rm -rf /var/lib/apt/lists/*; \
     (command -v unrar >/dev/null 2>&1 && echo "unrar OK") || echo "WARNING: unrar not installed (bsdtar/7z only)"
 
+# The unrar step above leaves a non-free apt source that breaks every later "apt-get update": remove it first.
+RUN rm -f /etc/apt/sources.list.d/nonfree.list
+
+# megatools: mega.nz links.
+RUN (apt-get update && apt-get install -y --no-install-recommends megatools) >/dev/null 2>&1 || true; \
+    rm -rf /var/lib/apt/lists/*; \
+    (command -v megadl >/dev/null 2>&1 && echo "megatools OK") || echo "WARNING: megatools not installed (the bot tries again at start-up)"
+
 # rclone: download from / upload to your own cloud remotes (GDrive, OneDrive ...). Official build, Debian package as fallback.
-RUN apt-get update && apt-get install -y --no-install-recommends unzip \
-    && (apt-get install -y --no-install-recommends megatools >/dev/null 2>&1 || echo 'WARNING: megatools not installed') \
-    && (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1 \
-        || apt-get install -y --no-install-recommends rclone >/dev/null 2>&1 || true) \
-    && rm -rf /var/lib/apt/lists/*; \
-    (command -v rclone >/dev/null 2>&1 && rclone version | head -1) || echo "WARNING: rclone not installed (GDrive token mirror still works)"
+RUN (apt-get update && apt-get install -y --no-install-recommends unzip) >/dev/null 2>&1 || true; \
+    (curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1 \
+        || (apt-get update && apt-get install -y --no-install-recommends rclone) >/dev/null 2>&1 || true); \
+    rm -rf /var/lib/apt/lists/*; \
+    (command -v rclone >/dev/null 2>&1 && rclone version | head -1) || echo "WARNING: rclone not installed (the bot tries again at start-up)"
 
 WORKDIR /app
 COPY requirements.txt .

@@ -149,3 +149,4 @@ Owner: put `token.pickle` / `rclone.conf` in the repo root (or the data folder),
 ## Reply to a file, and Mega
 - Reply to any Telegram file (video, document, audio, photo ...) with `/l` or `/m` (all the usual arguments work) and the bot downloads that file, like WZML-X. A reply to a message that contains a link still uses the link.
 - `mega.nz` file and folder links are downloaded with `megatools`. **Rebuild the Docker image** (the Dockerfile installs `megatools`). Mega's own free transfer quota applies.
+- `/restart` does a full refresh without a rebuild: new code from GitHub, `pip` requirements, and `rclone` / `megatools` are installed at start-up when the image does not have them. A real rebuild is only needed for system packages (it makes the start faster and works on Heroku's non-root dynos).
