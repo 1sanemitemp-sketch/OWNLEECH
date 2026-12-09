@@ -34,6 +34,7 @@ import fastupload
 import gdrive as G
 import limits
 import rclone as RC
+import tools
 import rename_utils as R
 import settings as S
 import statsui
@@ -3379,6 +3380,7 @@ async def main():
     await restart_notice()
     psutil.cpu_percent()  # prime the counter so the first reading is meaningful
     spawn(status_loop())
+    spawn(tools.ensure())  # rclone / megatools when the image was built without them
     if db.ENABLED:
         log.info("Data is stored in MongoDB")
     elif S.PERSISTENT:
