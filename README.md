@@ -151,3 +151,31 @@ Owner: put `token.pickle` / `rclone.conf` in the repo root (or the data folder),
 - `mega.nz` file and folder links are downloaded with `megatools`. **Rebuild the Docker image** (the Dockerfile installs `megatools`). Mega's own free transfer quota applies.
 - `/restart` does a full refresh without a rebuild: new code from GitHub, `pip` requirements, and `rclone` / `megatools` are installed at start-up when the image does not have them. A real rebuild is only needed for system packages (it makes the start faster and works on Heroku's non-root dynos).
 - **Mega** has its own fast client now (`mega.py`, needs the `cryptography` package from `requirements.txt`, installed on every start/restart): the file name and size are shown at once, the file is fetched over 8 connections in 8 MiB pieces and decrypted while it downloads. Public file and folder links, old `#!` links too. `megatools` stays as a fallback.
+
+## Disk balance (v1.16.0)
+- Files go out one by one and each file / part is **deleted from the disk right after it is uploaded** (Telegram, PixelDrain, Google Drive, RClone). Splitting a big file also happens one file at a time, so the disk holds only one file's parts.
+- When the disk is full because of other tasks, a new task shows **Waiting for Disk Space** and starts by itself when the other tasks have freed space (up to one hour) instead of failing. A single file that is bigger than the whole disk still fails with a clear message.
+- Free space already promised to other running downloads is counted, so two big downloads cannot fill the disk together.
+- The download folder is wiped on every start, so a restart always begins with a clean disk.
+- `-n` keeps your own extension only when it is a real one (`.mkv`, `.zip` ...). `Show.S01E01.1080p` or `Title.(Group).NC` get the file's extension added (before, `.NC` was taken as an extension and the real one was lost).
+
+## WZML-X style arguments (v1.17.0)
+
+Works with `/l` and `/m`. Tap the buttons under `/l` or `/m` without a link for the details.
+
+| Argument | What it does |
+|---|---|
+| `-i N` | Multi: the replied message and the next N-1 messages (links or Telegram files) become one task each, with the same arguments. |
+| `-b [start:end]` | Bulk: reply to a message or a `.txt` file with one link per line. Each line may carry its own arguments. |
+| `-m folder` | Same folder: all links with the same folder name are downloaded into one folder and processed together (zip / extract / upload as one task). |
+| `-au user -ap pass` | HTTP login for direct links. |
+| `-h Key: value ...` | Custom request headers for this task. |
+| `-doc` / `-med` | Upload as document / media for this task only. |
+
+Examples:
+
+    /l -i 5 -z                 (reply to the first link)
+    /l -b                      (reply to a list of links)
+    /m -b -z -m Season1 -up gd (one zipped folder in Google Drive)
+
+Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, no Docker rebuild needed.

@@ -254,19 +254,30 @@ class LimitError(RuntimeError):
     pass
 
 
+class DiskFull(LimitError):
+    """The download does not fit on the disk right now (other tasks use it): the task waits instead of failing."""
+
+    def __init__(self, need, free):
+        self.need, self.free = need, free
+        super().__init__(
+            f"Not enough free disk space: this needs {U.hsize(need)} but only {U.hsize(free)} is free."
+        )
+
+
 def over_limit(t, total, key):
     """Raise LimitError when the task does not fit on the disk, or (non-owner) is over the engine / leech limit."""
-    if total:
-        try:
-            free = shutil.disk_usage(C.DOWNLOAD_DIR).free
-        except OSError:
-            free = 0
-        # extracting / splitting needs more room than the download itself, so keep a safety margin
-        if free and total * 1.1 > free:
-            raise LimitError(
-                f"Not enough free disk space: this needs {U.hsize(total)} but only {U.hsize(free)} is free. "
-                "Wait for the running tasks to finish or free some space."
-            )
+    if total and t.status == "Download" and key != "leech":
+        # only what is still to come counts: the part already written is on the disk (and not in "free")
+        need = max(total - t.done, 0)
+        if need:
+            try:
+                free = shutil.disk_usage(C.DOWNLOAD_DIR).free
+            except OSError:
+                free = 0
+            # other downloads that are still running will take their remaining bytes as well
+            free -= sum(max(x.total - x.done, 0) for x in TASKS.values() if x is not t and x.status == "Download")
+            if free and need * 1.1 > free:
+                raise DiskFull(need, max(free, 0))
     if t.owner or not total:
         return
     for k in (key, "leech"):
@@ -281,7 +292,7 @@ def guess_name(link, new_name=None):
     """Name to show from the very first second (no 'Fetching info...'): the -n name, else the one in the link."""
     ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlparse(link).path))[1]
     if new_name:
-        return new_name if os.path.splitext(new_name)[1] else new_name + ext
+        return U.named(new_name, ext)
     base = os.path.basename(urllib.parse.unquote(urllib.parse.urlparse(link).path))
     return base if os.path.splitext(base)[1] else ""
 
@@ -319,6 +330,12 @@ class Task:
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain) | gd (Google Drive) | rc (rclone)
         self.tgmsg = None  # replied Telegram file to download (instead of a link)
+        self.auth = None  # -au / -ap: (user, password) for the link
+        self.headers = []  # -h: ["Key: value", ...]
+        self.as_doc = None  # -doc (True) / -med (False) for this task only
+        self.folder = ""  # -m: folder name, all links are downloaded into one folder
+        self.items = []  # -m: [(link, tgmsg), ...]
+        self.sent_parts = self.sent_bytes = 0  # what the upload sent (files are deleted as they go out)
         self.gd_token = None  # token file used by the Drive upload
         self.rc = None  # (rclone.conf, remote, path) of the rclone upload
         self.dir = os.path.join(C.DOWNLOAD_DIR, self.id)
@@ -646,9 +663,13 @@ async def start_aria():
 async def dl_aria(t, real_name=None):
     t.engine = "Aria2"
     opts = {"dir": t.dir}
+    if t.auth:  # -au / -ap
+        opts["http-user"], opts["http-passwd"] = t.auth
+    if t.headers:  # -h
+        opts["header"] = list(t.headers)
     if t.new_name and not t.extract and not t.zip:  # -n: the file is downloaded under the name you gave
-        ext = os.path.splitext(t.new_name)[1] or os.path.splitext(real_name or urllib.parse.urlparse(t.link).path)[1]
-        opts["out"] = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+        ext = os.path.splitext(real_name or urllib.parse.unquote(urllib.parse.urlparse(t.link).path))[1]
+        opts["out"] = U.safe_filename(U.named(t.new_name, ext))
         t.name = opts["out"]
     elif real_name:  # exact name from the server (Content-Disposition): never guessed from the URL
         opts["out"] = real_name
@@ -711,6 +732,8 @@ def ytdl_sync(t):
         "retries": 5,
     }
     opts.update(S.yt_opts(t.uid))
+    if t.headers or t.auth:
+        opts["http_headers"] = {**(opts.get("http_headers") or {}), **req_headers(t)}
     opts["progress_hooks"] = [hook]
     opts["outtmpl"] = f"{t.dir}/%(title).150B.%(ext)s"
     with yt_dlp.YoutubeDL(opts) as y:
@@ -762,10 +785,22 @@ def header_name(cd):
     return U.safe_filename(name) if name else None
 
 
-async def probe(link):
+def req_headers(t):
+    """User-Agent plus the -h headers of the task (and Basic auth from -au / -ap)."""
+    h = dict(UA)
+    for line in getattr(t, "headers", None) or []:
+        k, _, v = line.partition(":")
+        h[k.strip()] = v.strip()
+    if getattr(t, "auth", None):
+        import base64
+        h["Authorization"] = "Basic " + base64.b64encode(f"{t.auth[0]}:{t.auth[1]}".encode()).decode()
+    return h
+
+
+async def probe(link, t=None):
     """(is_direct, real file name or None). The name comes from the server, exactly as it is."""
     try:
-        async with SESSION.get(link, headers=UA, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=6)) as r:
+        async with SESSION.get(link, headers=req_headers(t), allow_redirects=True, timeout=aiohttp.ClientTimeout(total=6)) as r:
             direct = not r.headers.get("Content-Type", "").lower().startswith("text/html")
             return direct, header_name(r.headers.get("Content-Disposition"))
     except Exception:  # noqa: BLE001
@@ -865,8 +900,7 @@ async def dl_telegram(t):
         name = f"{kind}_{msg.id}{ext}"
     name = U.safe_filename(name)
     if t.new_name and not t.extract and not t.zip:  # -n: the file is saved under your name
-        ext = os.path.splitext(t.new_name)[1] or os.path.splitext(name)[1]
-        name = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+        name = U.safe_filename(U.named(t.new_name, os.path.splitext(name)[1]))
     t.name = name
     t.total = int(getattr(media, "file_size", 0) or 0)
     over_limit(t, t.total, "direct")
@@ -937,13 +971,67 @@ async def dl_mega(t):
     if len(files) == 1:
         t.name = os.path.basename(files[0])
         if t.new_name and not t.extract and not t.zip:
-            ext = os.path.splitext(t.new_name)[1] or os.path.splitext(t.name)[1]
-            new = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+            new = U.safe_filename(U.named(t.new_name, os.path.splitext(t.name)[1]))
             os.replace(files[0], os.path.join(t.dir, new))
             t.name = new
 
 
+async def download_wait(t):
+    """download(), but when the disk is full because of other tasks the task waits (they free space as they
+    upload and delete their files) and starts again, instead of failing."""
+    waited = 0
+    while True:
+        try:
+            return await download(t)
+        except Exception as e:  # noqa: BLE001
+            full = e if isinstance(e, DiskFull) else (e.__cause__ if isinstance(e.__cause__, DiskFull) else None)
+            if full is None:
+                raise
+            if t.cancel:
+                raise Cancelled
+            others = any(x is not t and not x.finished for x in TASKS.values())
+            if not others:  # nothing will free space: the file is simply too big for this disk
+                raise LimitError(str(full) + " The disk is too small for this file.")
+            shutil.rmtree(t.dir, ignore_errors=True)
+            os.makedirs(t.dir, exist_ok=True)
+            t.done = t.speed = 0
+            t.done_items = 0
+            t.status = "Waiting for Disk Space"
+            while waited < 3600:  # up to one hour
+                if t.cancel:
+                    raise Cancelled
+                try:
+                    free = shutil.disk_usage(C.DOWNLOAD_DIR).free
+                except OSError:
+                    free = 0
+                free -= sum(max(x.total - x.done, 0) for x in TASKS.values() if x is not t and x.status == "Download")
+                if free > full.need * 1.1:
+                    break
+                await asyncio.sleep(5)
+                waited += 5
+            else:
+                raise LimitError(str(full) + " Waited one hour for free space.")
+            t.status = "Download"
+
+
 async def download(t):
+    """One link, or with -m every link one after the other into the same folder."""
+    if not t.items:
+        return await download_one(t)
+    left = t.items
+    t.done_items = getattr(t, "done_items", 0)
+    for n, (lk, tgm) in enumerate(left):
+        if n < t.done_items:
+            continue
+        t.link, t.tgmsg = lk, tgm
+        t.engine, t.total, t.done = "-", 0, 0
+        await download_one(t)
+        t.done_items = n + 1
+        t.name = f"{t.folder} ({n + 1}/{len(left)})" if n + 1 < len(left) else t.folder
+    t.name = t.folder
+
+
+async def download_one(t):
     if t.tgmsg is not None:
         return await dl_telegram(t)
     if MEGA_RE.match(t.link):
@@ -953,7 +1041,7 @@ async def download(t):
     ref = None if t.link.lower().startswith(("http://", "https://", "magnet:")) else RC.split_ref(t.link)
     if ref:
         return await dl_rclone(t, ref)
-    direct, real = await probe(t.link)
+    direct, real = await probe(t.link, t)
     if real:
         log.info("task %s: server file name = %r", t.id, real)
         if not t.new_name:
@@ -1185,7 +1273,7 @@ def rename_one(t, f):
     given = t.new_name
     if t.extract and os.path.splitext(given)[1].lower() in (".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2"):
         given = os.path.splitext(given)[0]  # -n name.zip names the archive, the extracted file keeps its own type
-    n = given if os.path.splitext(given)[1] else given + ext
+    n = U.named(given, ext)
     new = os.path.join(os.path.dirname(f), U.safe_filename(n))
     if new != f:
         os.rename(f, new)
@@ -1608,6 +1696,10 @@ async def pd_upload(t, files):
             if len(results) <= i:
                 raise RuntimeError(str(last))
             t.done = base + sizes[i]
+            try:
+                os.remove(f)  # free the disk as soon as the file is up
+            except OSError:
+                pass
         list_id = None
         if len(results) > 1:
             try:
@@ -1626,7 +1718,7 @@ async def pd_upload(t, files):
 
 
 async def finish_pd(t, files, results, list_id):
-    total = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    total = t.total or sum(os.path.getsize(f) for f in files if os.path.exists(f))
     links = [f"https://pixeldrain.com/u/{fid}" for _, fid in results]
     main = f"https://pixeldrain.com/l/{list_id}" if list_id else links[0]
     lines = "\n".join(
@@ -1673,7 +1765,7 @@ async def cloud_upload(t, files):
         raise Cancelled
     except RC.RcloneError as e:
         raise RuntimeError(f"RClone: {e}")
-    total = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    total = t.total or sum(os.path.getsize(f) for f in files if os.path.exists(f))
     text = (
         f"✅ <b>{service} Upload Completed</b>\n\n"
         f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
@@ -1853,6 +1945,8 @@ async def upload_all(t, files, s):
     thumb = t.thumb or S.thumb_of(t.uid)
     sizes = [os.path.getsize(f) for f in files]
     n = len(files)
+    limit = S.split_limit(s)
+    sent = [0, 0]  # parts and bytes that went out (the files are deleted right after, so they cannot be measured later)
     t.total, t.done, t.speed, t._c = sum(sizes), 0, 0, 0
     t._t = time.time()
     t.status = f"Upload (0/{n})" if n > 1 else "Upload"
@@ -1860,13 +1954,13 @@ async def upload_all(t, files, s):
     finished = 0
     sem = asyncio.Semaphore(max(1, limits.get("parallel")))  # 1 = strict order (episodes stay in order)
 
-    def make_prog(i):
+    def make_prog(i, base=0):
         async def prog(cur, total):
             if t.cancel:
                 app.stop_transmission()
                 if USER:
                     USER.stop_transmission()
-            part[i] = cur
+            part[i] = base + cur
             tick(t, sum(part.values()))
 
         return prog
@@ -1877,7 +1971,20 @@ async def upload_all(t, files, s):
             if t.cancel:
                 raise Cancelled
             t.name = shown(t, f)
-            res = await send_file(t, f, s, thumb, make_prog(i))
+            # split only now: the disk holds the parts of ONE file at a time, and every part is deleted once it is sent
+            parts = await split_big(f, limit, s["equal"], None)
+            res, base = [], 0
+            for pf in parts:
+                psize = os.path.getsize(pf)
+                res += await send_file(t, pf, s, thumb, make_prog(i, base))
+                sent[0] += 1
+                sent[1] += psize
+                base += psize
+                part[i] = base
+                try:
+                    os.remove(pf)
+                except OSError:
+                    pass
             part[i] = sizes[i]
             finished += 1
             if n > 1:
@@ -1893,6 +2000,7 @@ async def upload_all(t, files, s):
             j.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
+    t.sent_parts, t.sent_bytes = sent
     return [d for r in results for d in r]
 
 
@@ -1916,7 +2024,7 @@ def where_text(t):
 
 
 async def finish_ok(t, files, delivered):
-    total = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    total = t.sent_bytes or sum(os.path.getsize(f) for f in files if os.path.exists(f))
     lines = []
     for fname, msg in delivered:
         if msg.chat.type != enums.ChatType.PRIVATE:
@@ -1931,7 +2039,7 @@ async def finish_ok(t, files, delivered):
         "✅ <b>Leech Completed</b>\n\n"
         f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
         f"┌ <b>Size</b> : {U.hsize(total)}\n"
-        f"├ <b>Files</b> : {len(files)}\n"
+        f"├ <b>Files</b> : {t.sent_parts or len(files)}\n"
         f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
         f"├ <b>Sent To</b> : {where}\n"
         f"└ <b>By</b> : {t.mention}"
@@ -2005,11 +2113,13 @@ def stage_word(t):
 
 async def run_task(t):
     s = S.get(t.uid)
+    if t.as_doc is not None:  # -doc / -med for this task only
+        s = {**s, "as_doc": t.as_doc}
     try:
         os.makedirs(t.dir, exist_ok=True)
         thumb_job = asyncio.ensure_future(fetch_thumb(t)) if t.thumb_link else None
         t.status = "Download"
-        await download(t)
+        await download_wait(t)
         if thumb_job:
             await thumb_job
         if t.cancel:
@@ -2042,13 +2152,10 @@ async def run_task(t):
             await up_wait(t)
             return await cloud_upload(t, files)
         limit = S.split_limit(s)
-        final = []
-        for f in files:
-            final += await split_big(f, limit, s["equal"], t)
-        t.final_name = os.path.basename(final[0]) if len(final) == 1 else t.name
+        t.final_name = os.path.basename(files[0]) if len(files) == 1 and os.path.getsize(files[0]) <= limit else t.name
         await up_wait(t)
-        delivered = await upload_all(t, final, s)
-        await finish_ok(t, final, delivered)
+        delivered = await upload_all(t, files, s)
+        await finish_ok(t, files, delivered)
     except (Cancelled, asyncio.CancelledError):
         await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))
     except Exception as e:  # noqa: BLE001
@@ -2057,7 +2164,10 @@ async def run_task(t):
         else:
             if not isinstance(e, LimitError):
                 log.exception("task failed")
-            await notify(t, stop_block(t, f"{stage_word(t)} Failed!", str(e)[:500]))
+            why = str(e)
+            if "No space left" in why or getattr(e, "errno", None) == 28:
+                why = "The disk is full. Other tasks are using it: try again when they finish."
+            await notify(t, stop_block(t, f"{stage_word(t)} Failed!", why[:500]))
     finally:
         t.finished = True
         up_release(t)
@@ -2076,6 +2186,62 @@ async def run_task(t):
 
 # ------------------------------------------------------------------ command parsing
 FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar", "-up"}
+OPT_FLAGS = {"-i", "-b", "-m", "-au", "-ap", "-h", "-doc", "-med"}
+MULTI_MAX = 25  # most links one -i / -b command may start
+_RANGE = re.compile(r"^\d*:\d*$|^\d+$")
+
+
+def take_opts(tokens):
+    """Pull the WZML-X style options (-i -b -m -au -ap -h -doc -med) out of the tokens: (opts, rest)."""
+    o = {"i": 0, "b": None, "m": "", "au": "", "ap": "", "h": [], "doc": None}
+    rest, i = [], 0
+
+    def stop(x):
+        return x in FLAGS or x in OPT_FLAGS or x.lower().startswith(("http://", "https://", "magnet:", "mrcc:"))
+
+    while i < len(tokens):
+        tk = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if tk == "-i":
+            if nxt.isdigit():
+                o["i"], i = int(nxt), i + 1
+        elif tk == "-b":
+            o["b"] = ""
+            if nxt and _RANGE.match(nxt) and ":" in nxt or nxt.isdigit():
+                o["b"], i = nxt, i + 1
+        elif tk == "-m":
+            parts = []
+            while i + 1 < len(tokens) and not stop(tokens[i + 1]):
+                parts.append(tokens[i + 1])
+                i += 1
+            o["m"] = U.safe_filename(" ".join(parts)).strip(". ") if parts else ""
+        elif tk in ("-au", "-ap"):
+            if nxt and not nxt.startswith("-"):
+                o[tk[1:]], i = nxt, i + 1
+        elif tk == "-h":
+            cur = None
+            while i + 1 < len(tokens) and not stop(tokens[i + 1]):
+                x = tokens[i + 1]
+                if cur is None or x.endswith(":"):
+                    if ":" in x and not x.endswith(":"):
+                        k, _, v = x.partition(":")
+                        o["h"].append([k, v])
+                    else:
+                        o["h"].append([x.rstrip(":"), ""])
+                    cur = o["h"][-1]
+                else:
+                    cur[1] = (cur[1] + " " + x).strip()
+                i += 1
+            o["h"] = [f"{k.strip()}: {v.strip()}" for k, v in o["h"] if k.strip() and v.strip()]
+        elif tk == "-doc":
+            o["doc"] = True
+        elif tk == "-med":
+            o["doc"] = False
+        else:
+            rest.append(tk)
+        i += 1
+    return o, rest
+
 
 
 def parse(tokens):
@@ -2139,7 +2305,9 @@ def help_text(owner=False):
     """WZML-X style: a short NOTE and one line per command."""
     lines = [
         "<b>NOTE:</b> Try each command without any argument to see more details.\n",
-        f"{_c('leech', 'l')}: Start leeching to Telegram.",
+        f"{_c('leech', 'l')}: Start leeching to Telegram. Args: <code>-i</code> multi, <code>-b</code> bulk, "
+        "<code>-m</code> same folder, <code>-n</code> name, <code>-z</code> zip, <code>-e</code> extract, <code>-t</code> thumb, "
+        "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>.",
         f"{_c('mirror', 'm')}: Mirror a link: <code>-up gd</code> GDrive, <code>-up rcl</code> RClone, <code>-pd</code> PixelDrain.",
         f"{_c('usetting', 'us')}: User settings.",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
@@ -2643,7 +2811,9 @@ USAGE_MAIN = (
     "3. Reply to a Telegram file with the command to leech / mirror that file. mega.nz links work too.\n"
     "4. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
     "<code>remote:path</code> / <code>mrcc:remote:path</code> of your rclone.conf work too.\n"
-    "5. /mirror uploads with <b>-up gd</b> (Google Drive), <b>-up rcl</b> or <b>-up remote:path</b> (RClone) or <b>-pd</b> (PixelDrain)."
+    "5. Arguments: <b>-i</b> multi, <b>-b</b> bulk, <b>-m</b> same folder, <b>-au -ap</b> login, <b>-h</b> headers, "
+    "<b>-doc -med</b>, <b>-n -z -e -t -ar</b>. Tap the buttons below for details.\n"
+    "6. /mirror uploads with <b>-up gd</b> (Google Drive), <b>-up rcl</b> or <b>-up remote:path</b> (RClone) or <b>-pd</b> (PixelDrain)."
 )
 USAGE = {
     "New-Name": (
@@ -2685,6 +2855,38 @@ USAGE = {
         "/cmd mrcc:gdrive:Movies/film.mkv  (leech a path of YOUR rclone.conf)\n"
         "Send your rclone.conf in /us -> Mirror Settings -> RClone and set the RClone Path. "
         "<code>mrcc:</code> always uses your own config; without it the bot's rclone.conf is used first."
+    ),
+    "Multi-Link": (
+        "<b>Multi links</b>: -i\n\nReply to the first link / file and send:\n/cmd -i 10 (number of links / files)\n"
+        "/cmd link -i 3 -z (the link in the command + the next 2 messages)\n"
+        "Every message after the replied one (a link or a Telegram file) becomes its own task with the same "
+        f"arguments. At most {MULTI_MAX} at once."
+    ),
+    "Bulk": (
+        "<b>Bulk Download</b>: -b\n\nReply to a text message or a .txt file with one link on each line:\n"
+        "link1 -n new name\nlink2 -z\nlink3 -e\n\n/cmd -b\n/cmd -b -z (arguments in the command go to every link)\n"
+        "Start / end of the list: <code>-b 2:5</code> (2nd to 5th), <code>-b :5</code> (first 5) or <code>-b 3:</code> "
+        "(from the 4th). Counting starts at 0. Each line is its own task."
+    ),
+    "Same-Dir": (
+        "<b>Same folder</b>: -m\n\n/cmd link -m folder name\n/cmd -i 10 -m folder name (all links in one folder)\n"
+        "/cmd -b -z -m folder name (bulk: one zipped folder)\n\n"
+        "All the links with the same folder name are downloaded into one folder and processed together as one task: "
+        "with -z you get one archive named like the folder, with -e everything is extracted. In bulk every line may have "
+        "its own folder:\nlink1 -m folder1\nlink2 -m folder1\nlink3 -m folder2"
+    ),
+    "Auth": (
+        "<b>Link login</b>: -au -ap\n\n/cmd link -au username -ap password\n"
+        "For direct links that ask for a user name and password (HTTP Basic). Used for this task only."
+    ),
+    "Headers": (
+        "<b>Custom headers</b>: -h\n\n/cmd link -h Key: value Key2: value2\n"
+        "Example: /cmd link -h Authorization: Bearer abc123 Cookie: session=xyz\n"
+        "Sent with the download request of this task only. Put -h after the link."
+    ),
+    "Doc/Media": (
+        "<b>Upload type for this task</b>: -doc -med\n\n/cmd link -doc (send as document)\n/cmd link -med (send as media)\n"
+        "Overrides /us -> Leech -> Upload type for this task only."
     ),
     "Leech-Type": (
         "<b>Leech as Document/Media</b>\n\nSet it in /us -> Leech -> Upload type. "
@@ -2762,15 +2964,103 @@ async def _usage_cb(q, key, name, cmd):
 
 
 async def launch(m, mode="leech", tokens=None):
-    """Shared start of /leech and /mirror."""
+    """Shared start of /leech and /mirror (also -i multi, -b bulk and -m same folder)."""
     if not authorized(m):
         return
     if not m.from_user:
-        return await reply(m, "❌ Anonymous admins cannot use this command.")
+        return await reply(m, "\u274c Anonymous admins cannot use this command.")
     if tokens is None:
         tokens = (m.text or "").split()[1:]
         if m.reply_to_message and (m.reply_to_message.text or m.reply_to_message.caption):
             tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
+    opts, tokens = take_opts(tokens)
+    if opts["b"] is not None or opts["i"] > 1:
+        return await launch_many(m, mode, tokens, opts)
+    await launch_one(m, mode, tokens, opts)
+
+
+async def read_bulk(rep):
+    """Lines of the replied text message or .txt file (one link per line)."""
+    text = rep.text or rep.caption or ""
+    doc = getattr(rep, "document", None)
+    if doc and (doc.mime_type == "text/plain" or (doc.file_name or "").lower().endswith(".txt")):
+        if (doc.file_size or 0) > 2 * 1024 * 1024:
+            return []
+        buf = await rep.download(in_memory=True)
+        raw = buf.getvalue() if hasattr(buf, "getvalue") else open(buf, "rb").read()
+        text = raw.decode("utf-8", "ignore")
+    return [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+
+async def launch_many(m, mode, tokens, opts):
+    """-i N: the replied (or this) message and the N-1 messages after it, -b: one link per line."""
+    rep, items = m.reply_to_message, []  # item = (tokens of that link, replied Telegram message or None)
+    _o, tokens = take_opts((m.text or "").split()[1:])  # only what was typed after the command
+    if rep or opts["b"] is not None:
+        tokens = [x for x in tokens if not x.lower().startswith(("http://", "https://", "magnet:", "mrcc:"))]
+    if opts["b"] is not None:
+        if not rep:
+            return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", "Bulk"), usage_rows("leech"))
+        lines = await read_bulk(rep)
+        a, _, b = (opts["b"] or "").partition(":")
+        start = int(a) if a else 0
+        end = int(b) if b else len(lines)
+        items = [(ln.split(), None) for ln in lines[start:end]]
+        if not items:
+            return await reply(m, "\u274c Bulk is empty: reply to a message or a .txt file with one link on each line.")
+    else:
+        base = rep or m
+        ids = [base.id + k for k in range(opts["i"])]
+        msgs = await app.get_messages(m.chat.id, ids)
+        for k, x in enumerate(msgs if isinstance(msgs, list) else [msgs]):
+            if x is None or getattr(x, "empty", False):
+                continue
+            if x.id == m.id:  # the command itself: its own link is already in the tokens
+                continue
+            body = (x.text or x.caption or "").split()
+            if x.id != base.id and body and body[0].startswith("/"):
+                continue
+            if body and not tg_media(x):
+                items.append((body, None))
+            elif tg_media(x):
+                items.append(([], x))
+        if rep is None and tokens:  # /cmd link -i 3: the link in the command is the first one
+            items.insert(0, (tokens, None))
+            tokens = []
+    if len(items) > MULTI_MAX and m.from_user.id != C.OWNER_ID:
+        items = items[:MULTI_MAX]
+    groups = {}  # folder name -> its items (-m)
+    singles = []
+    for tk, tgm in items:
+        o2, rest = take_opts(tk)
+        folder = o2["m"] or opts["m"]
+        if folder:
+            groups.setdefault(folder, []).append((rest, tgm, o2))
+        else:
+            singles.append((rest, tgm, o2))
+    started = 0
+    for rest, tgm, o2 in singles:
+        merged = {**opts, **{k: v for k, v in o2.items() if v}}
+        if await launch_one(m, mode, tokens + rest, merged, tgmsg_in=tgm, quiet=started > 0):
+            started += 1
+    for folder, members in groups.items():
+        first_rest, first_tg, first_o = members[0]
+        merged = {**opts, **{k: v for k, v in first_o.items() if v}, "m": folder}
+        more = []
+        for rest, tgm, _o in members[1:]:
+            more.append((rest, tgm))
+        if await launch_one(m, mode, tokens + first_rest, merged, tgmsg_in=first_tg, more=more, quiet=started > 0):
+            started += 1
+    if started > 1 or (started == 1 and (opts["b"] is not None)):
+        try:
+            sent = await reply(m, f"\u2705 <b>{started}</b> task(s) started from {'bulk' if opts['b'] is not None else 'multi'} ({len(items)} links).")
+            spawn(auto_delete(sent, 20))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=False):
+    """One task (or, with -m, one task that downloads several links into one folder). True when started."""
     text, rows = await task_checks(m)
     if text:  # like WZML-X: the command is removed, the check message goes away by itself
         for target in (m, m.reply_to_message):
@@ -2782,7 +3072,7 @@ async def launch(m, mode="leech", tokens=None):
         sent = await send(app, m.chat.id, text, rows)
         if sent is not None:
             spawn(auto_delete(sent, 90))
-        return
+        return False
     link, z, e, name, thumb, pd, pw, ar, up = parse(tokens)
     key = "mirror" if mode == "mirror" else "leech"
     if not link:  # remote:path / mrcc:remote:path of the user's (or the bot's) rclone.conf
@@ -2793,43 +3083,71 @@ async def launch(m, mode="leech", tokens=None):
                 if conf and ref[1] in RC.remotes(conf):
                     link = tk
                     break
-    tgmsg = None
-    if not link and m.reply_to_message and tg_media(m.reply_to_message):  # reply to a file: leech / mirror that file
+    tgmsg = tgmsg_in
+    if tgmsg is not None:
+        link = f"tg://file/{tgmsg.chat.id}/{tgmsg.id}"
+    if not link and tgmsg is None and not opts["i"] and opts["b"] is None and m.reply_to_message and tg_media(m.reply_to_message):  # reply to a file: leech / mirror that file
         tgmsg = m.reply_to_message
         link = f"tg://file/{tgmsg.chat.id}/{tgmsg.id}"
     if not link:
-        return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
+        await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
+        return False
     dest = None
     if mode == "mirror":
         mode, dest = mirror_dest(m.from_user.id, up, pd)
         if mode is None:
-            return await reply(m, dest)
+            await reply(m, dest)
+            return False
     elif pd or up:
-        return await reply(m, f"❌ <code>-pd</code> and <code>-up</code> work with <code>/m{SUF}</code>, not with /leech.")
+        await reply(m, f"❌ <code>-pd</code> and <code>-up</code> work with <code>/m{SUF}</code>, not with /leech.")
+        return False
     if link.startswith("magnet:") or link.lower().split("?")[0].endswith(".torrent"):
-        return await reply(m, "❌ Torrent / magnet links are not supported.")
+        await reply(m, "❌ Torrent / magnet links are not supported.")
+        return False
 
     uid = m.from_user.id
     if uid != C.OWNER_ID:  # the owner has no limits at all
         daily = limits.get("daily")
         if daily and S.daily_used(uid) >= daily:
-            return await reply(m, f"❌ Daily task limit reached ({daily} per day). Try again tomorrow.")
+            await reply(m, f"❌ Daily task limit reached ({daily} per day). Try again tomorrow.")
+            return False
 
     s = S.get(uid)
     dests = pick_dests(m, s)
     if mode == "leech" and not is_private(m) and uid in dests and not await notify_pm(m, link):
         rows = [[B("▶️ Start Bot", url=f"https://t.me/{BOT_USERNAME}?start=leech", style=GREEN)]]
-        return await reply(
+        await reply(
             m,
             f"⚠️ {m.from_user.mention}, start the bot in PM first so I can send your files, then run the command again.",
             rows,
         )
+        return False
 
     S.bump_daily(uid)
     t = Task(m, link, z, e, name, thumb, dests, mode)
     t.rename_tpl = ar or ""
     t.password = pw
     t.tgmsg = tgmsg
+    t.auth = (opts["au"], opts["ap"]) if opts["au"] else None
+    t.headers = list(opts["h"])
+    t.as_doc = opts["doc"]
+    if opts["m"]:  # -m: every link goes into one folder and is processed (zip / extract / upload) together
+        t.folder = opts["m"]
+        t.items = [(link, tgmsg)]
+        for rest, tgm in more or []:
+            lk = parse(rest)[0] or (f"tg://file/{tgm.chat.id}/{tgm.id}" if tgm else None)
+            if not lk and rest:
+                for tk in rest:
+                    if RC.split_ref(tk):
+                        lk = tk
+                        break
+            if lk and not lk.startswith("magnet:"):
+                t.items.append((lk, tgm))
+        t.name = t.folder
+        if not (z or e):
+            t.new_name = None  # one name per file would clash: files keep their own names inside the folder
+        elif z and not t.new_name:
+            t.new_name = t.folder
     if mode == "gd":
         t.gd_token = dest
     elif mode == "rc":
@@ -2855,6 +3173,7 @@ async def launch(m, mode="leech", tokens=None):
     )
     t.job = spawn(run_task(t))
     await ensure_status(m.chat.id, m)
+    return True
 
 
 @app.on_message(filters.command(cmds("leech", "l")))
