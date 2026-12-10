@@ -179,8 +179,7 @@ async def download(t, conf, ref, meter, check=None):
     t.done = max(t.done, t.total)
     if not is_dir and t.new_name and not t.extract and not t.zip:  # -n: the file gets your name
         src = os.path.join(t.dir, name)
-        ext = os.path.splitext(t.new_name)[1] or os.path.splitext(name)[1]
-        new = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+        new = U.safe_filename(U.named(t.new_name, os.path.splitext(name)[1]))
         if os.path.exists(src) and new != name:
             os.replace(src, os.path.join(t.dir, new))
         t.name = new
@@ -282,4 +281,8 @@ async def upload(t, conf, files, remote, path, meter):
         if last < os.path.getsize(f):
             meter.add(os.path.getsize(f) - last)
         out.append((os.path.basename(f), target))
+        try:
+            os.remove(f)  # free the disk as soon as the file is up
+        except OSError:
+            pass
     return out, (ref_text(remote, root) if wrapper else out[0][1])

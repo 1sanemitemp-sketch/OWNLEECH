@@ -316,3 +316,22 @@ def render_caption(settings, filename_html, size, info=None, md5=""):
     if has_tags and font in ("mono", "pre"):  # Telegram cannot nest tags inside code / pre
         font = "default"
     return font_wrap(text, font)
+
+
+KNOWN_EXT = {
+    "mkv", "mp4", "avi", "mov", "webm", "ts", "m4v", "flv", "wmv", "mpg", "mpeg", "3gp", "m2ts", "vob", "ogv",
+    "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "ac3", "dts", "mka",
+    "srt", "ass", "ssa", "vtt", "sub", "idx", "sup",
+    "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "iso", "z01", "001",
+    "apk", "exe", "msi", "dmg", "deb", "pdf", "epub", "mobi", "cbz", "cbr", "txt", "nfo", "doc", "docx", "xls",
+    "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "gif", "webp", "bmp", "torrent", "json", "csv",
+}
+
+
+def named(new_name, ext):
+    """The name for -n: ``new_name`` keeps its own extension only when it is a real file extension
+    (".mkv", ".zip" ...). "Show.S01E01.1080p" or "Title.(Group).NC" have no extension, so ``ext`` is added."""
+    own = os.path.splitext(new_name)[1].lstrip(".").lower()
+    if own in KNOWN_EXT:
+        return new_name
+    return new_name + (ext or "")

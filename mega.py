@@ -244,8 +244,7 @@ async def download(t, url, check=None):
         for f in meta["files"]:
             rel = f["rel"]
             if single and t.new_name and not t.extract and not t.zip:  # -n: the file is saved under your name
-                ext = os.path.splitext(t.new_name)[1] or os.path.splitext(rel)[1]
-                rel = U.safe_filename(t.new_name if os.path.splitext(t.new_name)[1] else t.new_name + ext)
+                rel = U.safe_filename(U.named(t.new_name, os.path.splitext(rel)[1]))
                 t.name = rel
             url_ = await _url_of(ses, f, link[1] if meta["folder"] else None)
             await _get_file(ses, url_, f, os.path.join(t.dir, rel), meter)
