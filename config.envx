@@ -78,6 +78,7 @@ LEECH_LIMIT=0
 DIRECT_LIMIT=0
 YTDLP_LIMIT=0
 # Upload queue per user (0 = off) and whether the owner is queued too. Live: /botsettings
+MULTI_LIMIT=0
 UPLOAD_QUEUE=1
 OWNER_UPLOAD_QUEUE=true
 # Seconds until the "Task Started" PM is deleted (0 = keep)

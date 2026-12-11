@@ -434,7 +434,7 @@ def render(t, n=None):
     if m:
         status, count = m.group(1), f"┠ <b>Count:</b> → <b>( {m.group(2)} / {m.group(3)} )</b>\n"
     return (
-        f"{num}<b><i>{html.escape(t.name or urllib.parse.urlparse(t.link).netloc or 'Starting...')}</i></b>\n\n"
+        f"{num}<b><i>{html.escape(t.name or 'Getting name...')}</i></b>\n\n"
         f"<b>Task By {t.mention} </b> ( <code>#ID{t.uid}</code> ){link}\n"
         f"┟ [{U.bar(pct)}] <i>{pct:.2f}%</i>\n"
         f"┠ <b>Processed</b> → <i>{U.hsize(t.done)} of {U.hsize(t.total)}</i>\n"
@@ -472,11 +472,8 @@ def stats_block(n=None):
 
 
 def chat_tasks(chat_id):
-    """Tasks shown in a chat: everything started there; in a PM also the user's group tasks."""
-    return sorted(
-        (t for t in TASKS.values() if t.chat_id == chat_id or (chat_id > 0 and t.uid == chat_id)),
-        key=lambda t: t.start,
-    )
+    """Like WZML-X: /status in ANY chat shows the tasks of every chat (all groups and PMs)."""
+    return sorted(TASKS.values(), key=lambda t: t.start)
 
 
 FILTERS = {"ALL": "All", "DL": "Download", "UP": "Upload", "AR": "Archive", "EX": "Extract", "SP": "Split", "FF": "Metadata"}
@@ -1014,8 +1011,42 @@ async def download_wait(t):
             t.status = "Download"
 
 
+PD_LINK = re.compile(r"^https?://(?:www\.)?pixeldrain\.(?:com|net|dev)/(u|l)/([A-Za-z0-9_-]+)", re.I)
+
+
+async def pd_resolve(t):
+    """pixeldrain.com/u/ID (file) and /l/ID (list): the real name and size come from the API, then the direct link
+    is downloaded. The name shows in /status right away (like WZML-X)."""
+    m = PD_LINK.match(t.link or "")
+    if not m:
+        return
+    kind, pid = m.group(1).lower(), m.group(2)
+    api = "https://pixeldrain.com/api"
+    try:
+        if kind == "u":
+            async with SESSION.get(f"{api}/file/{pid}/info", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                info = await r.json(content_type=None)
+            t.link = f"{api}/file/{pid}?download"
+            if info.get("name") and not t.new_name:
+                t.name = U.safe_filename(info["name"])
+            t.total = int(info.get("size") or 0)
+        else:
+            async with SESSION.get(f"{api}/list/{pid}", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                info = await r.json(content_type=None)
+            files = info.get("files") or []
+            if files:
+                t.items = [(f"{api}/file/{f['id']}?download", None) for f in files]
+                t.folder = U.safe_filename(info.get("title") or "PixelDrain") or "PixelDrain"
+                t.name = t.folder
+                t.total = sum(int(f.get("size") or 0) for f in files)
+    except Exception as e:  # noqa: BLE001 - the normal download path still runs
+        log.warning("task %s: pixeldrain info failed: %r", t.id, e)
+
+
 async def download(t):
     """One link, or with -m every link one after the other into the same folder."""
+    if not t.items:
+        await pd_resolve(t)
     if not t.items:
         return await download_one(t)
     left = t.items
@@ -1130,6 +1161,23 @@ async def run_7z(t, cmd, size, base=0, cwd=None):
     return rc, msg
 
 
+ARCH_MAGIC = (b"PK\x03\x04", b"Rar!", b"7z\xbc\xaf\x27\x1c", b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")
+NOT_ARCH = {"docx", "xlsx", "pptx", "odt", "ods", "odp", "apk", "jar", "epub", "cbz", "xpi", "aab", "ipa", "whl", "nupkg"}
+
+
+def looks_archive(f):
+    """A file with a missing / odd extension (no extension, .bin, .1 ...) is still extracted when it IS an archive."""
+    ext = os.path.splitext(f)[1].lower().lstrip(".")
+    if ext in U.KNOWN_EXT or ext in NOT_ARCH or ext in ("jpg", "png", "txt"):
+        return False
+    try:
+        with open(f, "rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return False
+    return head.startswith(ARCH_MAGIC)
+
+
 def archive_sets(files):
     """(first volumes in natural order, every volume that belongs to an archive).
 
@@ -1150,7 +1198,7 @@ def archive_sets(files):
                 firsts.append(f)
         elif re.search(r"\.(r\d{2}|z\d{2})$", low):
             vols.add(f)
-        elif low.endswith(ARCH):
+        elif low.endswith(ARCH) or looks_archive(f):
             vols.add(f)
             firsts.append(f)
     return sorted(firsts, key=natural_key), vols
@@ -1940,6 +1988,10 @@ async def send_shots(t, f, dur, n, rk, tag):
         log.warning("screenshots failed: %r", e)
 
 
+SAFE_PART = 1900 * 1024 * 1024  # size of the parts used when Telegram refuses a huge file
+hsize_ = U.hsize
+
+
 async def upload_all(t, files, s):
     """Upload every file. The status shows ONE overall progress for all files together."""
     thumb = t.thumb or S.thumb_of(t.uid)
@@ -1976,7 +2028,20 @@ async def upload_all(t, files, s):
             res, base = [], 0
             for pf in parts:
                 psize = os.path.getsize(pf)
-                res += await send_file(t, pf, s, thumb, make_prog(i, base))
+                try:
+                    res += await send_file(t, pf, s, thumb, make_prog(i, base))
+                except (errors.FilePartLengthInvalid, errors.FilePartsInvalid):
+                    if psize <= SAFE_PART:
+                        raise
+                    # Telegram refused a very big file: send it again as smaller parts instead of failing the task
+                    log.warning("task %s: %s too big for Telegram, resending as %s parts", t.id, os.path.basename(pf), hsize_(SAFE_PART))
+                    subs = await split_big(pf, SAFE_PART, True, None)
+                    for sp in subs:
+                        res += await send_file(t, sp, s, thumb, make_prog(i, base))
+                        try:
+                            os.remove(sp)
+                        except OSError:
+                            pass
                 sent[0] += 1
                 sent[1] += psize
                 base += psize
@@ -2179,15 +2244,13 @@ async def run_task(t):
                 os.remove(p)
             except Exception:  # noqa: BLE001
                 pass
-        spawn(refresh_status(t.chat_id, force=True))
-        if not t.private:  # a PM status may show this group task too
-            spawn(refresh_status(t.uid, force=True))
+        for cid in list(STATUS):  # every chat that shows a status sees the change
+            spawn(refresh_status(cid, force=True))
 
 
 # ------------------------------------------------------------------ command parsing
 FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar", "-up"}
 OPT_FLAGS = {"-i", "-b", "-m", "-au", "-ap", "-h", "-doc", "-med"}
-MULTI_MAX = 25  # most links one -i / -b command may start
 _RANGE = re.compile(r"^\d*:\d*$|^\d+$")
 
 
@@ -2860,13 +2923,13 @@ USAGE = {
         "<b>Multi links</b>: -i\n\nReply to the first link / file and send:\n/cmd -i 10 (number of links / files)\n"
         "/cmd link -i 3 -z (the link in the command + the next 2 messages)\n"
         "Every message after the replied one (a link or a Telegram file) becomes its own task with the same "
-        f"arguments. At most {MULTI_MAX} at once."
+        "arguments. There is no limit on the number."
     ),
     "Bulk": (
         "<b>Bulk Download</b>: -b\n\nReply to a text message or a .txt file with one link on each line:\n"
         "link1 -n new name\nlink2 -z\nlink3 -e\n\n/cmd -b\n/cmd -b -z (arguments in the command go to every link)\n"
-        "Start / end of the list: <code>-b 2:5</code> (2nd to 5th), <code>-b :5</code> (first 5) or <code>-b 3:</code> "
-        "(from the 4th). Counting starts at 0. Each line is its own task."
+        "<code>-b</code> alone takes every line. Optional: <code>-b 2:5</code> (lines 3 to 5), <code>-b :5</code> (first 5) "
+        "or <code>-b 3:</code> (from the 4th line); counting starts at 0, like WZML-X. Each line is its own task."
     ),
     "Same-Dir": (
         "<b>Same folder</b>: -m\n\n/cmd link -m folder name\n/cmd -i 10 -m folder name (all links in one folder)\n"
@@ -3015,6 +3078,8 @@ async def launch_many(m, mode, tokens, opts):
         for k, x in enumerate(msgs if isinstance(msgs, list) else [msgs]):
             if x is None or getattr(x, "empty", False):
                 continue
+            if x.id != base.id and (x.from_user is None or x.from_user.id != m.from_user.id or x.from_user.is_bot):
+                continue  # only YOUR messages: the replies of the bot in between are skipped
             if x.id == m.id:  # the command itself: its own link is already in the tokens
                 continue
             body = (x.text or x.caption or "").split()
@@ -3027,8 +3092,8 @@ async def launch_many(m, mode, tokens, opts):
         if rep is None and tokens:  # /cmd link -i 3: the link in the command is the first one
             items.insert(0, (tokens, None))
             tokens = []
-    if len(items) > MULTI_MAX and m.from_user.id != C.OWNER_ID:
-        items = items[:MULTI_MAX]
+    if C.MULTI_LIMIT and len(items) > C.MULTI_LIMIT and m.from_user.id != C.OWNER_ID:
+        items = items[: C.MULTI_LIMIT]
     groups = {}  # folder name -> its items (-m)
     singles = []
     for tk, tgm in items:

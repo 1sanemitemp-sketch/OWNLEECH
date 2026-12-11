@@ -129,7 +129,8 @@ UPLOAD_PARALLEL = max(1, _int("UPLOAD_PARALLEL", 1))  # files of one task upload
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/app/downloads")
 # Telegram bot upload limit is 2000 MiB per file; bigger files are split automatically.
 SPLIT_SIZE = _int("SPLIT_SIZE", 2097152000)
-PREMIUM_SPLIT = 4000 * 1024 * 1024  # used automatically when STRING_SESSION is a Premium account
+MULTI_LIMIT = _int("MULTI_LIMIT", 0)  # most links one -i / -b command may start (0 = no limit, like WZML-X)
+PREMIUM_SPLIT = 3900 * 1024 * 1024  # a safe margin under the 4000 MiB (8000 parts) Telegram hard limit; used automatically when STRING_SESSION is a Premium account
 ARIA_SECRET = os.environ.get("ARIA_SECRET", "leechsecret")
 
 # --- Uphoster (PixelDrain) -----------------------------------------------
