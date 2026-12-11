@@ -288,6 +288,16 @@ def over_limit(t, total, key):
             )
 
 
+def url_name(link):
+    """Last part of the link (like aria2 shows before the server tells the real name); '' when there is none."""
+    try:
+        p = urllib.parse.urlparse(link or "")
+        base = os.path.basename(urllib.parse.unquote(p.path).rstrip("/"))
+        return base if p.scheme in ("http", "https") and base else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def guess_name(link, new_name=None):
     """Name to show from the very first second (no 'Fetching info...'): the -n name, else the one in the link."""
     ext = os.path.splitext(urllib.parse.unquote(urllib.parse.urlparse(link).path))[1]
@@ -434,7 +444,7 @@ def render(t, n=None):
     if m:
         status, count = m.group(1), f"┠ <b>Count:</b> → <b>( {m.group(2)} / {m.group(3)} )</b>\n"
     return (
-        f"{num}<b><i>{html.escape(t.name or 'Getting name...')}</i></b>\n\n"
+        f"{num}<b><i>{html.escape(t.name or url_name(t.link) or 'Starting...')}</i></b>\n\n"
         f"<b>Task By {t.mention} </b> ( <code>#ID{t.uid}</code> ){link}\n"
         f"┟ [{U.bar(pct)}] <i>{pct:.2f}%</i>\n"
         f"┠ <b>Processed</b> → <i>{U.hsize(t.done)} of {U.hsize(t.total)}</i>\n"

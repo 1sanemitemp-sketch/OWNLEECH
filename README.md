@@ -185,6 +185,6 @@ Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, 
 - `/status` shows the tasks of every chat (all groups and PMs), like WZML-X.
 - `-i` and `-b` have no limit any more (`MULTI_LIMIT=N` in config sets one, 0 = none). `-i` only takes YOUR messages after the replied one (bot replies in between are skipped). `-b` alone takes every line, `-b 2:5` / `-b :5` are optional.
 - pixeldrain.com `/u/ID` and `/l/ID` links: the real file name and size show at once (API) and the file is downloaded directly.
-- The status shows `Getting name...` instead of the site name while the real name is fetched.
+- Until the real name is known the status shows the last part of the link, never the site name.
 - Files with a missing or odd extension that are really archives (zip, rar, 7z, gz, bz2, xz) are now extracted with `-e`.
 - Premium split size is 3900 MiB (Telegram's hard limit is 4000 MiB). If Telegram still refuses a huge file (`FILE_PART_LENGTH_INVALID`), it is sent again as 1900 MiB parts instead of failing.
