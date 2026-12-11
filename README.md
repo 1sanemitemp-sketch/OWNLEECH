@@ -188,3 +188,9 @@ Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, 
 - Until the real name is known the status shows the last part of the link, never the site name.
 - Files with a missing or odd extension that are really archives (zip, rar, 7z, gz, bz2, xz) are now extracted with `-e`.
 - Premium split size is 3900 MiB (Telegram's hard limit is 4000 MiB). If Telegram still refuses a huge file (`FILE_PART_LENGTH_INVALID`), it is sent again as 1900 MiB parts instead of failing.
+
+## v1.19.0: /leech is aria2, yt-dlp has its own commands (like WZML-X)
+
+- `/l` and `/m` download links with **aria2 only** (fast, direct). A web page link is refused with a hint instead of being sent to yt-dlp, and a failed aria2 download shows aria2's own error.
+- `/ytl` (`/ytdlleech`) leeches and `/yd` (`/ytdl`) mirrors links of yt-dlp supported sites (YouTube and 1000+ more). They take the same arguments as `/l` and `/m` (`-n -z -e -t -i -b -m -up -pd ...`).
+- Both are in `/help` and in the bot's command menu.

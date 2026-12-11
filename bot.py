@@ -340,6 +340,7 @@ class Task:
         self.dests = dests
         self.mode = mode  # leech | pd (PixelDrain) | gd (Google Drive) | rc (rclone)
         self.tgmsg = None  # replied Telegram file to download (instead of a link)
+        self.ytdl = False  # started with /ytdl or /ytdlleech: yt-dlp downloads it
         self.auth = None  # -au / -ap: (user, password) for the link
         self.headers = []  # -h: ["Key: value", ...]
         self.as_doc = None  # -doc (True) / -med (False) for this task only
@@ -808,8 +809,9 @@ async def probe(link, t=None):
     """(is_direct, real file name or None). The name comes from the server, exactly as it is."""
     try:
         async with SESSION.get(link, headers=req_headers(t), allow_redirects=True, timeout=aiohttp.ClientTimeout(total=6)) as r:
-            direct = not r.headers.get("Content-Type", "").lower().startswith("text/html")
-            return direct, header_name(r.headers.get("Content-Disposition"))
+            cd = r.headers.get("Content-Disposition")
+            direct = bool(cd) or not r.headers.get("Content-Type", "").lower().startswith("text/html")
+            return direct, header_name(cd)
     except Exception:  # noqa: BLE001
         return True, None
 
@@ -1075,6 +1077,8 @@ async def download(t):
 async def download_one(t):
     if t.tgmsg is not None:
         return await dl_telegram(t)
+    if t.ytdl and t.link.lower().startswith(("http://", "https://")):  # /ytdl, /ytdlleech: yt-dlp, any site it supports
+        return await dl_ytdlp(t)
     if MEGA_RE.match(t.link):
         return await dl_mega(t)
     if G.is_gdrive(t.link):
@@ -1087,21 +1091,11 @@ async def download_one(t):
         log.info("task %s: server file name = %r", t.id, real)
         if not t.new_name:
             t.name = real
-    if direct:
-        try:
-            await dl_aria(t, real)
-            return
-        except (Cancelled, LimitError):
-            raise
-        except Exception as e1:  # noqa: BLE001
-            try:
-                await dl_ytdlp(t)
-            except (Cancelled, LimitError):
-                raise
-            except Exception:  # noqa: BLE001
-                raise RuntimeError(str(e1))
-    else:
-        await dl_ytdlp(t)
+    if not direct:  # like WZML-X: /leech and /mirror download FILES with aria2, video sites are for /ytdlleech
+        raise RuntimeError(
+            f"This link is a web page, not a file. For YouTube and other video sites use /ytl{SUF} (leech) or /yd{SUF} (mirror)."
+        )
+    await dl_aria(t, real)
 
 
 # ------------------------------------------------------------------ processing
@@ -2382,6 +2376,8 @@ def help_text(owner=False):
         "<code>-m</code> same folder, <code>-n</code> name, <code>-z</code> zip, <code>-e</code> extract, <code>-t</code> thumb, "
         "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>.",
         f"{_c('mirror', 'm')}: Mirror a link: <code>-up gd</code> GDrive, <code>-up rcl</code> RClone, <code>-pd</code> PixelDrain.",
+        f"{_c('ytdlleech', 'ytl')}: Leech links of yt-dlp supported sites (YouTube and 1000+ more). Same args as /l.",
+        f"{_c('ytdl', 'yd')}: Mirror links of yt-dlp supported sites. Same args as /m.",
         f"{_c('usetting', 'us')}: User settings.",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
@@ -2405,6 +2401,8 @@ def help_text(owner=False):
 USER_COMMANDS = [
     ("leech", "Leech a link to Telegram • short: /l"),
     ("mirror", "Mirror to GDrive / RClone / PixelDrain • short: /m"),
+    ("ytdlleech", "Leech YouTube & yt-dlp sites • short: /ytl"),
+    ("ytdl", "Mirror YouTube & yt-dlp sites • short: /yd"),
     ("usetting", "Open your settings • short: /us"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
@@ -2879,7 +2877,7 @@ USAGE_MAIN = (
     "<b>By replying to link</b>:\n\n"
     "/cmd -n new name -e\n\n"
     "<b>NOTE:</b>\n"
-    "1. Direct links and yt-dlp supported sites work. Torrents / magnets are not supported.\n"
+    "1. /l and /m download direct links with aria2 (fast). YouTube and other video sites: /ytl (leech) and /yd (mirror). Torrents / magnets are not supported.\n"
     "2. In a group the files always arrive in your bot PM.\n"
     "3. Reply to a Telegram file with the command to leech / mirror that file. mega.nz links work too.\n"
     "4. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
@@ -3036,7 +3034,7 @@ async def _usage_cb(q, key, name, cmd):
         )
 
 
-async def launch(m, mode="leech", tokens=None):
+async def launch(m, mode="leech", tokens=None, ytdl=False):
     """Shared start of /leech and /mirror (also -i multi, -b bulk and -m same folder)."""
     if not authorized(m):
         return
@@ -3048,8 +3046,8 @@ async def launch(m, mode="leech", tokens=None):
             tokens += (m.reply_to_message.text or m.reply_to_message.caption).split()
     opts, tokens = take_opts(tokens)
     if opts["b"] is not None or opts["i"] > 1:
-        return await launch_many(m, mode, tokens, opts)
-    await launch_one(m, mode, tokens, opts)
+        return await launch_many(m, mode, tokens, opts, ytdl)
+    await launch_one(m, mode, tokens, opts, ytdl=ytdl)
 
 
 async def read_bulk(rep):
@@ -3065,7 +3063,7 @@ async def read_bulk(rep):
     return [ln.strip() for ln in text.splitlines() if ln.strip()]
 
 
-async def launch_many(m, mode, tokens, opts):
+async def launch_many(m, mode, tokens, opts, ytdl=False):
     """-i N: the replied (or this) message and the N-1 messages after it, -b: one link per line."""
     rep, items = m.reply_to_message, []  # item = (tokens of that link, replied Telegram message or None)
     _o, tokens = take_opts((m.text or "").split()[1:])  # only what was typed after the command
@@ -3073,7 +3071,7 @@ async def launch_many(m, mode, tokens, opts):
         tokens = [x for x in tokens if not x.lower().startswith(("http://", "https://", "magnet:", "mrcc:"))]
     if opts["b"] is not None:
         if not rep:
-            return await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", "Bulk"), usage_rows("leech"))
+            return await reply(m, usage_text(f"/{('ytdl' if mode == 'mirror' else 'ytdlleech') if ytdl else ('mirror' if mode == 'mirror' else 'leech')}{SUF}", "Bulk"), usage_rows("leech"))
         lines = await read_bulk(rep)
         a, _, b = (opts["b"] or "").partition(":")
         start = int(a) if a else 0
@@ -3116,7 +3114,7 @@ async def launch_many(m, mode, tokens, opts):
     started = 0
     for rest, tgm, o2 in singles:
         merged = {**opts, **{k: v for k, v in o2.items() if v}}
-        if await launch_one(m, mode, tokens + rest, merged, tgmsg_in=tgm, quiet=started > 0):
+        if await launch_one(m, mode, tokens + rest, merged, tgmsg_in=tgm, quiet=started > 0, ytdl=ytdl):
             started += 1
     for folder, members in groups.items():
         first_rest, first_tg, first_o = members[0]
@@ -3124,7 +3122,7 @@ async def launch_many(m, mode, tokens, opts):
         more = []
         for rest, tgm, _o in members[1:]:
             more.append((rest, tgm))
-        if await launch_one(m, mode, tokens + first_rest, merged, tgmsg_in=first_tg, more=more, quiet=started > 0):
+        if await launch_one(m, mode, tokens + first_rest, merged, tgmsg_in=first_tg, more=more, quiet=started > 0, ytdl=ytdl):
             started += 1
     if started > 1 or (started == 1 and (opts["b"] is not None)):
         try:
@@ -3134,7 +3132,7 @@ async def launch_many(m, mode, tokens, opts):
             pass
 
 
-async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=False):
+async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=False, ytdl=False):
     """One task (or, with -m, one task that downloads several links into one folder). True when started."""
     text, rows = await task_checks(m)
     if text:  # like WZML-X: the command is removed, the check message goes away by itself
@@ -3165,7 +3163,7 @@ async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=Fals
         tgmsg = m.reply_to_message
         link = f"tg://file/{tgmsg.chat.id}/{tgmsg.id}"
     if not link:
-        await reply(m, usage_text(f"/{'mirror' if mode == 'mirror' else 'leech'}{SUF}", key), usage_rows(key))
+        await reply(m, usage_text(f"/{('ytdl' if mode == 'mirror' else 'ytdlleech') if ytdl else ('mirror' if mode == 'mirror' else 'leech')}{SUF}", key), usage_rows(key))
         return False
     dest = None
     if mode == "mirror":
@@ -3203,6 +3201,7 @@ async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=Fals
     t.rename_tpl = ar or ""
     t.password = pw
     t.tgmsg = tgmsg
+    t.ytdl = ytdl
     t.auth = (opts["au"], opts["ap"]) if opts["au"] else None
     t.headers = list(opts["h"])
     t.as_doc = opts["doc"]
@@ -3259,6 +3258,16 @@ async def leech_cmd(_, m):
 @app.on_message(filters.command(cmds("mirror", "m")))
 async def mirror_cmd(_, m):
     await launch(m, "mirror")
+
+
+@app.on_message(filters.command(cmds("ytdlleech", "ytl")))
+async def ytdlleech_cmd(_, m):
+    await launch(m, "leech", ytdl=True)
+
+
+@app.on_message(filters.command(cmds("ytdl", "yd")))
+async def ytdl_cmd(_, m):
+    await launch(m, "mirror", ytdl=True)
 
 
 # ------------------------------------------------------------------ handlers: status & cancel
