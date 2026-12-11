@@ -104,14 +104,49 @@ def make_client():
     return Client(f"leechbot_{bot_id}", **{k: v for k, v in wanted.items() if k in accepted})
 
 
-def make_user_client():
+def _fernet():
+    import base64
+
+    from cryptography.fernet import Fernet
+
+    key = hashlib.sha256(b"ownleech-session:" + C.BOT_TOKEN.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def sess_get():
+    """The string session saved from /botsettings (stored encrypted, never shown anywhere)."""
+    try:
+        raw = db.kv_get("user_session")
+        if raw is None and (limits.DATA / "user_session.enc").is_file():
+            raw = (limits.DATA / "user_session.enc").read_text()
+        return _fernet().decrypt(raw.encode()).decode() if raw else ""
+    except Exception as e:  # noqa: BLE001
+        log.warning("saved string session could not be read: %r", e)
+        return ""
+
+
+def sess_put(value):
+    raw = _fernet().encrypt(value.encode()).decode() if value else ""
+    db.kv_set("user_session", raw or None)
+    path = limits.DATA / "user_session.enc"
+    try:
+        if raw:
+            path.write_text(raw)
+        elif path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def make_user_client(session=None):
     """Premium account (STRING_SESSION) used only for uploads bigger than 2 GB."""
-    if not C.STRING_SESSION:
+    session = session or C.STRING_SESSION or sess_get()
+    if not session:
         return None
     wanted = {
         "api_id": C.API_ID,
         "api_hash": C.API_HASH,
-        "session_string": C.STRING_SESSION,
+        "session_string": session,
         "parse_mode": enums.ParseMode.HTML,
         "in_memory": True,
         "no_updates": True,
@@ -2733,6 +2768,9 @@ def bs_panel():
                 for k in keys[i : i + 2]
             ]
         )
+    where = "config" if C.STRING_SESSION else ("saved here" if sess_get() else "")
+    lines.append(f"\n➲ <b>String Session</b> : {'✅ ' + where + (' (4GB uploads)' if USER else '') if where else '❌ not set'}")
+    rows.append([B("🔑 String Session", "bs|sess", GREEN)])
     rows.append([B("Close", "bs|close", RED)])
     return "\n".join(lines), rows
 
@@ -2758,6 +2796,19 @@ async def bs_cb(_, q):
         up_poke()
         text, rows = bs_panel()
         await edit(q.message, text, rows)
+        return await q.answer()
+    if p[1] == "sess":
+        pend = {"kind": "bs_sess", "msg": q.message, "chat": q.message.chat.id, "timeout": 120,
+                "exp": time.time() + 120, "user": q.from_user}
+        PENDING[q.from_user.id] = pend
+        await edit(
+            q.message,
+            "<b><u>🔑 String Session :</u></b>\n\nSend the Pyrogram <b>string session</b> of a <b>Premium</b> account "
+            "to upload files up to 4 GB. Your message is deleted at once and the session is saved encrypted; "
+            "it is never shown again.\nSend <code>-</code> to remove the saved one.\n<b>Timeout:</b> <code>120 sec</code>",
+            [[B("Stop Change", "bs|go", RED)], [B("Close", "bs|close", RED)]],
+        )
+        spawn(expire_prompt(q.from_user.id, pend))
         return await q.answer()
     if p[1] == "ask":
         key = p[2]
@@ -3583,7 +3634,7 @@ async def expire_prompt(uid, p):
     if PENDING.get(uid) is p:
         PENDING.pop(uid, None)
         try:
-            if p["kind"].startswith("bs:"):
+            if p["kind"].startswith(("bs:", "bs_")):
                 text, rows = bs_panel()
             else:
                 text, rows = S.panel(uid, "m_" + p["kind"], p["user"])
@@ -3678,6 +3729,28 @@ async def pending_h(_, m):
     uid = m.from_user.id
     p = PENDING.pop(uid)
     kind = p["kind"]
+    if kind == "bs_sess":  # owner: string session from /botsettings
+        raw = (m.text or "").strip()
+        try:
+            await m.delete()  # the session must not stay in the chat
+        except Exception:  # noqa: BLE001
+            pass
+        if raw == "-":
+            sess_put("")
+            note = "Removed. Restart the bot to go back to the 2 GB limit."
+        elif len(raw) < 100 or " " in raw:
+            PENDING[uid] = p
+            return await send(app, m.chat.id, "❌ That is not a string session. Send it again (or <code>-</code> to remove).")
+        else:
+            ok, info = await start_user(raw)
+            if ok:
+                sess_put(raw)
+                note = f"✅ Active ({html.escape(str(info))}): uploads up to 4 GB."
+            else:
+                note = f"❌ {html.escape(str(info))}"
+        text, rows = bs_panel()
+        await edit(p["msg"], text + f"\n\n{note}", rows)
+        return
     if kind.startswith("bs:"):  # owner: /botsettings value
         key = kind[3:]
         raw = (m.text or "").strip().replace(",", ".")
@@ -3751,6 +3824,29 @@ async def pending_h(_, m):
 
 
 # ------------------------------------------------------------------ main
+async def start_user(session):
+    """Start the Premium account from a string session and switch the bot to 4 GB uploads right now."""
+    global USER, USER_ID
+    c = make_user_client(session)
+    try:
+        await c.start()
+        me = await c.get_me()
+    except Exception as e:  # noqa: BLE001
+        return False, f"The session could not start ({type(e).__name__})."
+    if not getattr(me, "is_premium", False):
+        await c.stop()
+        return False, "This account is not Premium."
+    old, USER, USER_ID = USER, c, me.id
+    S.MAX_UPLOAD = C.PREMIUM_SPLIT
+    fastupload.install(c)
+    if old is not None:
+        try:
+            await old.stop()
+        except Exception:  # noqa: BLE001
+            pass
+    return True, me.first_name
+
+
 async def main():
     global SESSION, BOT_USERNAME, USER, USER_ID
     shutil.rmtree(C.DOWNLOAD_DIR, ignore_errors=True)

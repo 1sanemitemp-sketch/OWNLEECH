@@ -194,3 +194,9 @@ Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, 
 - `/l` and `/m` download links with **aria2 only** (fast, direct). A web page link is refused with a hint instead of being sent to yt-dlp, and a failed aria2 download shows aria2's own error.
 - `/ytl` (`/ytdlleech`) leeches and `/yd` (`/ytdl`) mirrors links of yt-dlp supported sites (YouTube and 1000+ more). They take the same arguments as `/l` and `/m` (`-n -z -e -t -i -b -m -up -pd ...`).
 - Both are in `/help` and in the bot's command menu.
+
+## v1.20.0: String Session button in /botsettings
+
+`/bs` -> **String Session**: send the Pyrogram string session of a Premium account and the bot switches to 4 GB uploads at once (no restart, no config var). Your message is deleted immediately and the session is stored encrypted (key derived from the bot token) in MongoDB (or `/data/user_session.enc` without a database). It is never shown again; `/bs` only says "set / not set". Send `-` to remove it (restart to apply). A `STRING_SESSION` config var still works and wins when both exist.
+
+Note: anyone who can deploy code or read your Heroku config / MongoDB URL can still reach the session, this only keeps it out of the config list and out of the chat.
