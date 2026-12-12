@@ -775,6 +775,7 @@ def ytdl_sync(t):
         "retries": 5,
     }
     opts.update(S.yt_opts(t.uid))
+    log.info("task %s: yt-dlp cookies: %s", t.id, opts.get("cookiefile") or "none")
     if t.headers or t.auth:
         opts["http_headers"] = {**(opts.get("http_headers") or {}), **req_headers(t)}
     opts["progress_hooks"] = [hook]
@@ -790,6 +791,11 @@ async def dl_ytdlp(t):
     except Exception as e:
         if t.cancel:
             raise Cancelled
+        if "confirm you" in str(e) and "not a bot" in str(e):
+            raise RuntimeError(
+                "YouTube asks to sign in (bot check). Add a fresh cookies.txt: /us -> Universal Settings -> Cookies "
+                "(export it from a private/incognito window with a spare account, then close that window)."
+            )
         if isinstance(e, TypeError):  # a broken extractor of yt-dlp (not your link): give a readable reason
             raise RuntimeError("yt-dlp could not read this link (extractor error). Try another link or update the bot.")
         raise
@@ -1128,7 +1134,7 @@ async def download_one(t):
             t.name = real
     if not direct:  # like WZML-X: /leech and /mirror download FILES with aria2, video sites are for /ytdlleech
         raise RuntimeError(
-            f"This link is a web page, not a file. For YouTube and other video sites use /ytl{SUF} (leech) or /yd{SUF} (mirror)."
+            f"This link is a web page, not a file. For YouTube and other video sites use /yl{SUF} (leech) or /y{SUF} (mirror)."
         )
     await dl_aria(t, real)
 
@@ -2411,8 +2417,8 @@ def help_text(owner=False):
         "<code>-m</code> same folder, <code>-n</code> name, <code>-z</code> zip, <code>-e</code> extract, <code>-t</code> thumb, "
         "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>.",
         f"{_c('mirror', 'm')}: Mirror a link: <code>-up gd</code> GDrive, <code>-up rcl</code> RClone, <code>-pd</code> PixelDrain.",
-        f"{_c('ytdlleech', 'ytl')}: Leech links of yt-dlp supported sites (YouTube and 1000+ more). Same args as /l.",
-        f"{_c('ytdl', 'yd')}: Mirror links of yt-dlp supported sites. Same args as /m.",
+        f"{_c('ytdlleech', 'yl')}: Leech links of yt-dlp supported sites (YouTube and 1000+ more). Same args as /l.",
+        f"{_c('ytdl', 'y')}: Mirror links of yt-dlp supported sites. Same args as /m.",
         f"{_c('usetting', 'us')}: User settings.",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
@@ -2436,8 +2442,8 @@ def help_text(owner=False):
 USER_COMMANDS = [
     ("leech", "Leech a link to Telegram • short: /l"),
     ("mirror", "Mirror to GDrive / RClone / PixelDrain • short: /m"),
-    ("ytdlleech", "Leech YouTube & yt-dlp sites • short: /ytl"),
-    ("ytdl", "Mirror YouTube & yt-dlp sites • short: /yd"),
+    ("ytdlleech", "Leech YouTube & yt-dlp sites • short: /yl"),
+    ("ytdl", "Mirror YouTube & yt-dlp sites • short: /y"),
     ("usetting", "Open your settings • short: /us"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
@@ -2928,7 +2934,7 @@ USAGE_MAIN = (
     "<b>By replying to link</b>:\n\n"
     "/cmd -n new name -e\n\n"
     "<b>NOTE:</b>\n"
-    "1. /l and /m download direct links with aria2 (fast). YouTube and other video sites: /ytl (leech) and /yd (mirror). Torrents / magnets are not supported.\n"
+    "1. /l and /m download direct links with aria2 (fast). YouTube and other video sites: /yl (leech) and /y (mirror). Torrents / magnets are not supported.\n"
     "2. In a group the files always arrive in your bot PM.\n"
     "3. Reply to a Telegram file with the command to leech / mirror that file. mega.nz links work too.\n"
     "4. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
@@ -3311,12 +3317,12 @@ async def mirror_cmd(_, m):
     await launch(m, "mirror")
 
 
-@app.on_message(filters.command(cmds("ytdlleech", "ytl")))
+@app.on_message(filters.command(cmds("ytdlleech", "yl", "ytl")))
 async def ytdlleech_cmd(_, m):
     await launch(m, "leech", ytdl=True)
 
 
-@app.on_message(filters.command(cmds("ytdl", "yd")))
+@app.on_message(filters.command(cmds("ytdl", "y", "yd")))
 async def ytdl_cmd(_, m):
     await launch(m, "mirror", ytdl=True)
 

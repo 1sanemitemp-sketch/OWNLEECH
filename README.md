@@ -192,7 +192,7 @@ Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, 
 ## v1.19.0: /leech is aria2, yt-dlp has its own commands (like WZML-X)
 
 - `/l` and `/m` download links with **aria2 only** (fast, direct). A web page link is refused with a hint instead of being sent to yt-dlp, and a failed aria2 download shows aria2's own error.
-- `/ytl` (`/ytdlleech`) leeches and `/yd` (`/ytdl`) mirrors links of yt-dlp supported sites (YouTube and 1000+ more). They take the same arguments as `/l` and `/m` (`-n -z -e -t -i -b -m -up -pd ...`).
+- `/yl` (`/ytdlleech`) leeches and `/y` (`/ytdl`) mirrors (like WZML-X; `/ytl` and `/yd` still work) links of yt-dlp supported sites (YouTube and 1000+ more). They take the same arguments as `/l` and `/m` (`-n -z -e -t -i -b -m -up -pd ...`).
 - Both are in `/help` and in the bot's command menu.
 
 ## v1.20.0: String Session button in /botsettings
@@ -204,3 +204,9 @@ Note: anyone who can deploy code or read your Heroku config / MongoDB URL can st
 ## v1.21.0: cookies.txt for yt-dlp (/ytl, /yd)
 
 `/us` -> Universal Settings -> **Cookies**: send your `cookies.txt` (Netscape format, exported from your browser). It is used for `/ytl` and `/yd` (YouTube "confirm you are not a bot", private videos, age limits). Stored in MongoDB, so it survives Heroku restarts. The owner's cookies are the default for every user who has none of their own (like WZML-X); a `cookies.txt` next to the bot works too. Use a spare account for the cookies, not your main one.
+
+## v1.22.0: WZML-X yt-dlp commands and cookie mode
+
+- Commands are now `/yl` (leech) and `/y` (mirror) like WZML-X. The old `/ytl` and `/yd` still work.
+- `/us` -> Universal Settings -> **Use OWNER Cookie / Use YOUR Cookie** toggle (like WZML-X `USE_DEFAULT_COOKIE`). With "YOUR" (default) your own cookies are used if you uploaded them, otherwise the owner's.
+- The log now shows which cookies file yt-dlp uses. The YouTube "Sign in to confirm you're not a bot" error now tells you to upload fresh cookies.

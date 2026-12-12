@@ -81,6 +81,7 @@ DEFAULT = {
     "equal": False,  # equal sized split parts
     "ytopts": "",  # yt-dlp options (JSON)
     "mediainfo": False,
+    "defcookie": False,  # True: use the OWNER's cookies instead of your own (like WZML-X)
     "meta": "",  # global metadata  key=value|key=value
     "ameta": "",  # audio stream metadata
     "vmeta": "",  # video stream metadata
@@ -233,7 +234,8 @@ def sync_cookies(uid):
 
 def cookie_file(uid):
     """cookies.txt for yt-dlp: yours, else the owner's (default for everybody, like WZML-X), else a cookies.txt next to the bot."""
-    return cookies_of(uid) or cookies_of(C.OWNER_ID) or global_file("cookies.txt")
+    own = None if USERS.get(str(uid), {}).get("defcookie") else cookies_of(uid)
+    return own or cookies_of(C.OWNER_ID) or global_file("cookies.txt")
 
 
 def rclone_of(uid):
@@ -689,7 +691,7 @@ def _universal(uid, s, user):
         f"┟ <b>Name</b> → {_tag(uid, user)}\n"
         "┃\n"
         f"┠ <b>YT-DLP Options</b> → {_val(s['ytopts'])}\n"
-        f"┠ <b>YT-DLP Cookies</b> → {_menu_value(uid, 'cookies', s)}\n"
+        f"┠ <b>YT-DLP Cookies</b> → {_menu_value(uid, 'cookies', s)} ({'Owner' if s['defcookie'] else 'Yours'} used)\n"
         f"┠ <b>Daily Tasks</b> → {used if limit else '∞'} / {limit or '∞'} per day\n"
         f"┠ <b>Last Bot Used</b> → {htime(time.time() - last) + ' ago' if last else 'Never'}\n"
         f"┠ <b>MediaInfo Mode</b> → {_onoff(s['mediainfo'])}\n"
@@ -704,7 +706,14 @@ def _universal(uid, s, user):
                 RED if s["mediainfo"] else GREEN,
             ),
         ],
-        [B(T("Cookies", bool(cookies_of(uid))), cb(uid, "go", "m_cookies"), GREEN)],
+        [
+            B(T("Cookies", bool(cookies_of(uid))), cb(uid, "go", "m_cookies"), GREEN),
+            B(
+                f"Use {'YOUR' if s['defcookie'] else 'OWNER'} Cookie",
+                cb(uid, "tog", "defcookie", "uni"),
+                GREEN,
+            ),
+        ],
         _tail(uid, "main"),
     ]
     return text, rows
