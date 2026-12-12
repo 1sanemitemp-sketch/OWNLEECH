@@ -35,6 +35,8 @@ THUMBS.mkdir(parents=True, exist_ok=True)
 RCLONE = DATA / "rclone"
 RCLONE.mkdir(parents=True, exist_ok=True)
 GDTOKEN = DATA / "gdtoken"
+COOKIES = DATA / "cookies"
+COOKIES.mkdir(parents=True, exist_ok=True)
 GDTOKEN.mkdir(parents=True, exist_ok=True)
 DB = DATA / "users.json"
 PERSISTENT = os.path.ismount(str(DATA))
@@ -60,6 +62,8 @@ if db.init():  # MongoDB is the source of truth when DATABASE_URL is set
         (THUMBS / f"{_uid}_hd.jpg").write_bytes(_blob)
     for _uid, _blob in db.files_all("rclone").items():
         (RCLONE / f"{_uid}.conf").write_bytes(_blob)
+    for _uid, _blob in db.files_all("cookies").items():
+        (COOKIES / f"{_uid}.txt").write_bytes(_blob)
     for _uid, _blob in db.files_all("gdtoken").items():
         (GDTOKEN / f"{_uid}.pickle").write_bytes(_blob)
 
@@ -210,6 +214,28 @@ def prep_cover(src, dst, max_bytes=9 * 1024 * 1024):
         small.save(dst, "JPEG", quality=85, optimize=True)
 
 
+def cookies_of(uid):
+    p = COOKIES / f"{uid}.txt"
+    return str(p) if p.exists() else None
+
+
+def delete_cookies(uid):
+    p = COOKIES / f"{uid}.txt"
+    if p.exists():
+        p.unlink()
+    db.file_del("cookies", uid)
+
+
+def sync_cookies(uid):
+    if db.ENABLED and cookies_of(uid):
+        db.file_set("cookies", uid, Path(cookies_of(uid)).read_bytes())
+
+
+def cookie_file(uid):
+    """cookies.txt for yt-dlp: yours, else the owner's (default for everybody, like WZML-X), else a cookies.txt next to the bot."""
+    return cookies_of(uid) or cookies_of(C.OWNER_ID) or global_file("cookies.txt")
+
+
 def rclone_of(uid):
     p = RCLONE / f"{uid}.conf"
     return str(p) if p.exists() else None
@@ -319,7 +345,11 @@ def bump_daily(uid):
 def yt_opts(uid):
     """The user's yt-dlp options as a dict ({} when unset or invalid)."""
     opts, _ = parse_ytopts(USERS.get(str(uid), {}).get("ytopts", ""))
-    return opts or {}
+    opts = dict(opts or {})
+    ck = cookie_file(uid)
+    if ck:
+        opts["cookiefile"] = ck
+    return opts
 
 
 def parse_ytopts(text):
@@ -483,6 +513,12 @@ MENUS = {
         "desc": "Where <code>/mirror -up rcl</code> uploads: remote name from your rclone.conf and a path",
         "ask": "Send the path, e.g. <code>gdrive:Mirror</code> or <code>onedrive:Movies/New</code>",
     },
+    "cookies": {
+        "title": "YT-DLP Cookies", "label": "Cookies.txt", "set": "Set Cookies", "back": "uni",
+        "desc": "Cookies for /ytl and /yd (YouTube sign-in or 'confirm you are not a bot', private videos, age limits). "
+        "Export them from your browser in Netscape format. Without your own file the owner's cookies are used",
+        "ask": "Send your <code>cookies.txt</code> file.",
+    },
     "rclone": {
         "title": "RClone Settings", "label": "RClone.Conf File", "set": "Set RClone", "back": "mirror",
         "desc": "RClone is a command-line program to sync files and directories to and from different "
@@ -497,6 +533,8 @@ def _menu_value(uid, kind, s):
         return "Exists" if thumb_of(uid) else "Not Exists"
     if kind == "rclone":
         return "Exists" if rclone_of(uid) else "Not Exists"
+    if kind == "cookies":
+        return "Yours" if cookies_of(uid) else ("Owner's" if cookie_file(uid) else "Not Exists")
     if kind == "gdtoken":
         return "Exists" if gdtoken_of(uid) else "Not Exists"
     return _val(s[kind], 1500, secret=(kind == "pdkey"))
@@ -507,6 +545,8 @@ def _menu_exists(uid, kind, s):
         return bool(thumb_of(uid))
     if kind == "rclone":
         return bool(rclone_of(uid))
+    if kind == "cookies":
+        return bool(cookies_of(uid))
     if kind == "gdtoken":
         return bool(gdtoken_of(uid))
     return bool(s[kind])
@@ -550,6 +590,8 @@ def clear_value(uid, kind):
         delete_thumb(uid)
     elif kind == "rclone":
         delete_rclone(uid)
+    elif kind == "cookies":
+        delete_cookies(uid)
     elif kind == "gdtoken":
         delete_gdtoken(uid)
     else:
@@ -647,6 +689,7 @@ def _universal(uid, s, user):
         f"┟ <b>Name</b> → {_tag(uid, user)}\n"
         "┃\n"
         f"┠ <b>YT-DLP Options</b> → {_val(s['ytopts'])}\n"
+        f"┠ <b>YT-DLP Cookies</b> → {_menu_value(uid, 'cookies', s)}\n"
         f"┠ <b>Daily Tasks</b> → {used if limit else '∞'} / {limit or '∞'} per day\n"
         f"┠ <b>Last Bot Used</b> → {htime(time.time() - last) + ' ago' if last else 'Never'}\n"
         f"┠ <b>MediaInfo Mode</b> → {_onoff(s['mediainfo'])}\n"
@@ -661,6 +704,7 @@ def _universal(uid, s, user):
                 RED if s["mediainfo"] else GREEN,
             ),
         ],
+        [B(T("Cookies", bool(cookies_of(uid))), cb(uid, "go", "m_cookies"), GREEN)],
         _tail(uid, "main"),
     ]
     return text, rows

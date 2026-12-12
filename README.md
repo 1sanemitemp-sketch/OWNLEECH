@@ -200,3 +200,7 @@ Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, 
 `/bs` -> **String Session**: send the Pyrogram string session of a Premium account and the bot switches to 4 GB uploads at once (no restart, no config var). Your message is deleted immediately and the session is stored encrypted (key derived from the bot token) in MongoDB (or `/data/user_session.enc` without a database). It is never shown again; `/bs` only says "set / not set". Send `-` to remove it (restart to apply). A `STRING_SESSION` config var still works and wins when both exist.
 
 Note: anyone who can deploy code or read your Heroku config / MongoDB URL can still reach the session, this only keeps it out of the config list and out of the chat.
+
+## v1.21.0: cookies.txt for yt-dlp (/ytl, /yd)
+
+`/us` -> Universal Settings -> **Cookies**: send your `cookies.txt` (Netscape format, exported from your browser). It is used for `/ytl` and `/yd` (YouTube "confirm you are not a bot", private videos, age limits). Stored in MongoDB, so it survives Heroku restarts. The owner's cookies are the default for every user who has none of their own (like WZML-X); a `cookies.txt` next to the bot works too. Use a spare account for the cookies, not your main one.

@@ -3793,6 +3793,22 @@ async def pending_h(_, m):
             S.delete_rclone(uid)
             PENDING[uid] = p
             return await reply(m, "❌ That does not look like an rclone.conf (no <code>[remote]</code> section).")
+    elif kind == "cookies":
+        if not m.document:
+            PENDING[uid] = p
+            return await reply(m, "❌ Please send the <code>cookies.txt</code> file (Netscape format).")
+        path = str(S.COOKIES / f"{uid}.txt")
+        await m.download(file_name=path)
+        try:
+            head = open(path, encoding="utf-8", errors="ignore").read(200000)
+            ok = "Netscape" in head[:300] or head.count("\t") >= 6
+        except OSError:
+            ok = False
+        if not ok:
+            S.delete_cookies(uid)
+            PENDING[uid] = p
+            return await reply(m, "❌ That does not look like a cookies.txt (Netscape format, tab separated).")
+        S.sync_cookies(uid)
     elif kind == "gdtoken":
         if not m.document:
             PENDING[uid] = p
