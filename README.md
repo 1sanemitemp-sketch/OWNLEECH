@@ -187,7 +187,7 @@ Up to 25 links per `-i` / `-b` command (no limit for the owner). Redeploy only, 
 - pixeldrain.com `/u/ID` and `/l/ID` links: the real file name and size show at once (API) and the file is downloaded directly.
 - Until the real name is known the status shows the last part of the link, never the site name.
 - Files with a missing or odd extension that are really archives (zip, rar, 7z, gz, bz2, xz) are now extracted with `-e`.
-- Premium split size is 3900 MiB (Telegram's hard limit is 4000 MiB). If Telegram still refuses a huge file (`FILE_PART_LENGTH_INVALID`), it is sent again as 1900 MiB parts instead of failing.
+- Premium split size is 4000 MiB again (like WZML-X, set `PREMIUM_SPLIT_MB` to lower it). If Telegram refuses a huge file (`FILE_PART_LENGTH_INVALID`), it is sent again as 1900 MiB parts instead of failing.
 
 ## v1.19.0: /leech is aria2, yt-dlp has its own commands (like WZML-X)
 

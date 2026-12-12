@@ -130,7 +130,7 @@ DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/app/downloads")
 # Telegram bot upload limit is 2000 MiB per file; bigger files are split automatically.
 SPLIT_SIZE = _int("SPLIT_SIZE", 2097152000)
 MULTI_LIMIT = _int("MULTI_LIMIT", 0)  # most links one -i / -b command may start (0 = no limit, like WZML-X)
-PREMIUM_SPLIT = 3900 * 1024 * 1024  # a safe margin under the 4000 MiB (8000 parts) Telegram hard limit; used automatically when STRING_SESSION is a Premium account
+PREMIUM_SPLIT = max(1000, min(_int("PREMIUM_SPLIT_MB", 4000), 4000)) * 1024 * 1024  # like WZML-X: 4000 MiB parts with a Premium STRING_SESSION; lower PREMIUM_SPLIT_MB if Telegram ever refuses a part
 ARIA_SECRET = os.environ.get("ARIA_SECRET", "leechsecret")
 
 # --- Uphoster (PixelDrain) -----------------------------------------------
