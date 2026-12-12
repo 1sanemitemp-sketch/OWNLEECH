@@ -210,3 +210,8 @@ Note: anyone who can deploy code or read your Heroku config / MongoDB URL can st
 - Commands are now `/yl` (leech) and `/y` (mirror) like WZML-X. The old `/ytl` and `/yd` still work.
 - `/us` -> Universal Settings -> **Use OWNER Cookie / Use YOUR Cookie** toggle (like WZML-X `USE_DEFAULT_COOKIE`). With "YOUR" (default) your own cookies are used if you uploaded them, otherwise the owner's.
 - The log now shows which cookies file yt-dlp uses. The YouTube "Sign in to confirm you're not a bot" error now tells you to upload fresh cookies.
+
+## v1.22.1: bulk with a thumbnail link
+
+- `/l -b -e -t image_link` (reply to a message with one link per line) now keeps the thumbnail link: before, every link typed in the command was dropped in bulk / multi mode, so `-t image_link` was lost.
+- `-n` and `-ar` now stop at a link, so `-n name` can no longer swallow the link that follows it.

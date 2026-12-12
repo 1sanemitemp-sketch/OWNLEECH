@@ -2380,7 +2380,7 @@ def parse(tokens):
         elif tk == "-n":
             parts = []
             i += 1
-            while i < len(tokens) and tokens[i] not in FLAGS:
+            while i < len(tokens) and tokens[i] not in FLAGS and not tokens[i].lower().startswith(("http://", "https://", "magnet:")):
                 parts.append(tokens[i])
                 i += 1
             name = U.safe_filename(" ".join(parts)) if parts else None
@@ -2388,7 +2388,7 @@ def parse(tokens):
         elif tk == "-ar":
             parts = []
             i += 1
-            while i < len(tokens) and tokens[i] not in FLAGS:
+            while i < len(tokens) and tokens[i] not in FLAGS and not tokens[i].lower().startswith(("http://", "https://", "magnet:")):
                 parts.append(tokens[i])
                 i += 1
             ar = " ".join(parts) or None
@@ -3124,8 +3124,13 @@ async def launch_many(m, mode, tokens, opts, ytdl=False):
     """-i N: the replied (or this) message and the N-1 messages after it, -b: one link per line."""
     rep, items = m.reply_to_message, []  # item = (tokens of that link, replied Telegram message or None)
     _o, tokens = take_opts((m.text or "").split()[1:])  # only what was typed after the command
-    if rep or opts["b"] is not None:
-        tokens = [x for x in tokens if not x.lower().startswith(("http://", "https://", "magnet:", "mrcc:"))]
+    if rep or opts["b"] is not None:  # links typed in the command are dropped, except the value of -t / -up / -n ... (thumbnail link)
+        keep, prev = [], ""
+        for x in tokens:
+            if not x.lower().startswith(("http://", "https://", "magnet:", "mrcc:")) or prev in ("-t", "-up", "-au", "-ap"):
+                keep.append(x)
+            prev = x
+        tokens = keep
     if opts["b"] is not None:
         if not rep:
             return await reply(m, usage_text(f"/{('ytdl' if mode == 'mirror' else 'ytdlleech') if ytdl else ('mirror' if mode == 'mirror' else 'leech')}{SUF}", "Bulk"), usage_rows("leech"))
