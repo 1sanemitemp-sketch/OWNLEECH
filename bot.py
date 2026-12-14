@@ -226,12 +226,16 @@ def spawn(coro):
     return t
 
 
-async def run(*cmd, cwd=None):
+async def run(*cmd, cwd=None, timeout=600):
     p = await asyncio.create_subprocess_exec(
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd
     )
     try:
-        out, err = await p.communicate()
+        out, err = await asyncio.wait_for(p.communicate(), timeout)
+    except asyncio.TimeoutError:  # a stuck ffmpeg / ffprobe / mediainfo must never freeze a task
+        p.kill()
+        log.warning("%s timed out after %ss and was killed", cmd[0], timeout)
+        return -9, "", "timed out"
     except asyncio.CancelledError:  # task cancelled: do not leave ffmpeg / ffprobe running
         p.kill()
         raise
@@ -352,6 +356,7 @@ class Task:
         self.id = secrets.token_hex(4)
         self.seq = next(TASK_SEQ)  # order the tasks were sent in (upload queue)
         self.finished = False
+        self.stalled = False
         self.uid = user.id
         self.mention = user.mention
         self.cmd = m
@@ -1563,7 +1568,8 @@ async def make_covers(path, dur, tag):
     """HD frame from the middle of a video -> (thumbnail under 200 KB, big HD cover)."""
     cover = os.path.join(C.DOWNLOAD_DIR, f"{tag}_cv.jpg")
     rc, _, _ = await run(  # native resolution, no scaling at all
-        "ffmpeg", "-y", "-ss", str(max(dur // 2, 0)), "-i", path, "-frames:v", "1", "-q:v", "2", cover
+        "ffmpeg", "-y", "-ss", str(max(dur // 2, 0)), "-i", path, "-frames:v", "1", "-q:v", "2", cover,
+        timeout=120,
     )
     if rc != 0 or not os.path.exists(cover):
         return None, None
@@ -1897,6 +1903,7 @@ async def send_file(t, f, s, thumb, prog):
     in_group = lambda cid: cid == t.chat_id and not t.private  # noqa: E731
     rk = reply_kwargs(t.cmd.id) if in_group(primary) else {}
     is_video = kind == "video"
+    log.info("task %s: upload starts: %r (%s)", t.id, name, hsize_(size))
     info = await R.probe_info(f) if kind in ("video", "audio") else {}
     dur, w, h = info.get("duration", 0), info.get("width", 0), info.get("height", 0)
     md5 = ""
@@ -2074,7 +2081,15 @@ async def upload_all(t, files, s):
             for pf in parts:
                 psize = os.path.getsize(pf)
                 try:
-                    res += await send_file(t, pf, s, thumb, make_prog(i, base))
+                    try:
+                        res += await send_file(t, pf, s, thumb, make_prog(i, base))
+                    except (errors.FilePartLengthInvalid, errors.FilePartsInvalid):
+                        # Telegram refused the uploaded parts (seen after the fast uploader): send the SAME file again
+                        # with the normal library uploader before giving up or splitting it
+                        log.warning("task %s: Telegram refused %s, sending it again with the library uploader", t.id, os.path.basename(pf))
+                        fastupload.pause(600)
+                        part[i] = base
+                        res += await send_file(t, pf, s, thumb, make_prog(i, base))
                 except (errors.FilePartLengthInvalid, errors.FilePartsInvalid):
                     if psize <= SAFE_PART:
                         raise
@@ -2103,6 +2118,22 @@ async def upload_all(t, files, s):
             return res
 
     jobs = [asyncio.ensure_future(one(i, f)) for i, f in enumerate(files)]
+
+    async def watchdog():
+        """No byte moved for UPLOAD_STALL seconds: stop the task with a clear message instead of hanging for ever."""
+        last, since = -1, time.time()
+        while True:
+            await asyncio.sleep(10)
+            cur = sum(part.values())
+            if cur != last:
+                last, since = cur, time.time()
+            elif time.time() - since > C.UPLOAD_STALL:
+                log.warning("task %s: upload stalled for %ss, stopping it", t.id, C.UPLOAD_STALL)
+                t.stalled = True
+                await hard_cancel(t)
+                return
+
+    dog = asyncio.ensure_future(watchdog()) if C.UPLOAD_STALL else None
     try:
         results = await asyncio.gather(*jobs)
     except BaseException:
@@ -2110,6 +2141,9 @@ async def upload_all(t, files, s):
             j.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
+    finally:
+        if dog:
+            dog.cancel()
     t.sent_parts, t.sent_bytes = sent
     return [d for r in results for d in r]
 
@@ -2267,7 +2301,8 @@ async def run_task(t):
         delivered = await upload_all(t, files, s)
         await finish_ok(t, files, delivered)
     except (Cancelled, asyncio.CancelledError):
-        await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))
+        why = f"Upload stalled: no data moved for {C.UPLOAD_STALL // 60} minutes. Send it again." if getattr(t, "stalled", False) else "Task cancelled by user"
+        await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", why))
     except Exception as e:  # noqa: BLE001
         if t.cancel:
             await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))

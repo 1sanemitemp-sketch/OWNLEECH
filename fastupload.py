@@ -112,6 +112,12 @@ class SessionPool:
 
 POOL = SessionPool()
 
+FORCE = {"until": 0.0}  # while set, every upload uses the library uploader (bot.py sets it when Telegram refuses a fast-uploaded file)
+
+
+def pause(seconds=300):
+    FORCE["until"] = time.monotonic() + seconds
+
 
 def install(client):
     """Patch ``client.save_file``. Returns True when the fast uploader is active."""
@@ -131,6 +137,7 @@ def install(client):
     async def save_file(path, file_id=None, file_part=0, progress=None, progress_args=(), *args, **kwargs):
         eligible = (
             time.monotonic() >= state["off_until"]
+            and time.monotonic() >= FORCE["until"]
             and file_id is None
             and file_part == 0
             and not args

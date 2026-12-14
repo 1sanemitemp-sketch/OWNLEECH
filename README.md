@@ -215,3 +215,13 @@ Note: anyone who can deploy code or read your Heroku config / MongoDB URL can st
 
 - `/l -b -e -t image_link` (reply to a message with one link per line) now keeps the thumbnail link: before, every link typed in the command was dropped in bulk / multi mode, so `-t image_link` was lost.
 - `-n` and `-ar` now stop at a link, so `-n name` can no longer swallow the link that follows it.
+
+## v1.22.2: stuck upload watchdog
+
+- A task whose upload moves no byte for `UPLOAD_STALL` seconds (default 600, 0 = off) is stopped with a clear message instead of hanging at 0% for ever.
+- ffmpeg / ffprobe / mediainfo calls now have a timeout and are killed when stuck.
+- The log shows `upload starts: <name> (<size>)` so you can see exactly where a task stopped.
+
+## v1.22.3: Telegram refused a part (FILE_PART_LENGTH_INVALID)
+
+- When Telegram answers `FILE_PART_LENGTH_INVALID` / `FILE_PARTS_INVALID` after an upload, the SAME file is now sent again with the normal library uploader (the fast uploader is paused for 10 minutes) before the task fails. Files over 1900 MiB are still split as the last step.
