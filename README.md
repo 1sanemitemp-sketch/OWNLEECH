@@ -225,3 +225,19 @@ Note: anyone who can deploy code or read your Heroku config / MongoDB URL can st
 ## v1.22.3: Telegram refused a part (FILE_PART_LENGTH_INVALID)
 
 - When Telegram answers `FILE_PART_LENGTH_INVALID` / `FILE_PARTS_INVALID` after an upload, the SAME file is now sent again with the normal library uploader (the fast uploader is paused for 10 minutes) before the task fails. Files over 1900 MiB are still split as the last step.
+
+## v1.23.0: Auto Rename counter {n}
+
+Works in `-ar` and in the saved Auto Rename (`/us`). The files of the task are numbered in natural order (E1, E2 ... E10):
+
+| Format | Result |
+|---|---|
+| `{n}` | 1, 2, 3 ... 99, 100 |
+| `{nn}` | 01, 02 ... 99, 100 |
+| `{nnn}` | 001, 002 ... 099, 100 |
+| `{32n}` | starts at 32: 32, 33, 34 ... |
+| `{05nn}` | starts at 5, two digits: 05, 06, 07 ... |
+| `{5n}` | 5, 6, 7 ... |
+
+Example: `/l link -e -t thumb_link -ar Naruto S01E{nn} [1080p] [Multi].mkv` -> `Naruto S01E01 [1080p] [Multi].mkv`, `Naruto S01E02 [1080p] [Multi].mkv` ...
+It can be combined with the other placeholders and with `-n Naruto.zip`. If the format ends with its own extension (`.mkv`) that extension is used.

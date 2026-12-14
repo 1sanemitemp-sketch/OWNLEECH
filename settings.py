@@ -467,7 +467,10 @@ MENUS = {
         "title": "Auto Rename Settings", "label": "Auto Rename", "set": "Set Auto Rename", "back": "leech",
         "desc": "Rename every leeched file with a format built from the info found in the file name "
         "and in the file itself",
-        "ask": f'☆ Send your Auto Rename format.\nGuide: <a href="{RENAME_GUIDE}">Click Here</a>',
+        "ask": f'☆ Send your Auto Rename format.\nGuide: <a href="{RENAME_GUIDE}">Click Here</a>\n\n'
+        "<b>Counter:</b> <code>{n}</code> = 1, 2, 3 ... | <code>{nn}</code> = 01, 02 ... | <code>{nnn}</code> = 001, 002 ... | "
+        "<code>{32n}</code> starts at 32 | <code>{05nn}</code> starts at 05\n"
+        "<b>Example:</b> <code>Naruto S01E{nn} [1080p] [Multi].mkv</code>",
     },
     "meta": {
         "title": "Leech Metadata", "label": "Global Metadata", "set": "Set Metadata", "back": "meta", "timeout": 120,

@@ -270,10 +270,31 @@ def sanitize(name, ext=""):
     return base + ext
 
 
-async def auto_renamed(template, original_name, path):
+# {n} counter: {n} = 1, 2, 3 ...  {nn} = 01, 02 ...  {nnn} = 001 ...  {32n} = start at 32  {05nn} = start at 5, two digits
+NUM_TOKEN = re.compile(r"\{(\d*)(n+)\}")
+NAME_EXTS = {"mkv", "mp4", "avi", "webm", "mov", "m4v", "ts", "mp3", "m4a", "flac", "zip", "rar", "7z"}
+
+
+def has_counter(template):
+    return bool(template and NUM_TOKEN.search(template))
+
+
+def render_counter(template, index):
+    """Replace every {n} / {nn} / {32n} token of ``template`` with its number for file number ``index`` (0 = first file)."""
+
+    def one(m):
+        start = int(m.group(1)) if m.group(1) else 1
+        return str(start + index).zfill(len(m.group(2)))
+
+    return NUM_TOKEN.sub(one, template)
+
+
+async def auto_renamed(template, original_name, path, index=None):
     """Render ``template`` for ``original_name``. Falls back to the original name on any failure."""
     if not template:
         return original_name
+    if index is not None:
+        template = render_counter(template, index)
     try:
         info = parse_name(original_name)
         raw_name, extension = os.path.splitext(original_name)
@@ -300,6 +321,9 @@ async def auto_renamed(template, original_name, path):
         if info["part"]:
             base, ext = os.path.splitext(new_name)
             new_name = f"{base} Part {info['part']}{ext}"
+        typed = os.path.splitext(new_name)[1]  # the format ends with its own extension (.mkv): that one is kept
+        if typed.lower().lstrip(".") in NAME_EXTS and typed.lower() != extension.lower():
+            extension = typed
         return sanitize(new_name, extension)
     except Exception:  # noqa: BLE001
         return original_name

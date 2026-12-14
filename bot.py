@@ -1394,12 +1394,15 @@ async def smart_names(t, files, s, auto=True):
     Underscores are never touched: "Name_2.mkv" stays "Name_2.mkv" and "Name 2.mkv" stays "Name 2.mkv".
     """
     out = []
-    for f in files:
+    tpl = getattr(t, "rename_tpl", "") or s["rename"]  # -ar template wins over the saved Auto Rename
+    counting = bool(auto and R.has_counter(tpl))
+    if counting:  # {n}: files are numbered in natural order (E1, E2 ... E10), the number counts the files of the whole task
+        files = sorted(files, key=natural_key)
+    for k, f in enumerate(files):
         d, n = os.path.split(f)
         core = n
-        tpl = getattr(t, "rename_tpl", "") or s["rename"]  # -n template wins over the saved Auto Rename
         if auto and tpl:
-            core = await R.auto_renamed(tpl, n, f)
+            core = await R.auto_renamed(tpl, n, f, k if counting else None)
         core = U.clean_name(core, s)
         final = U.affix_name(core, s)
         if final != n:
@@ -2992,7 +2995,12 @@ USAGE = {
         "/us is not changed and not needed. It is applied to every file (also after -e / -z). "
         "-n stays the plain new name (the archive / file name), -ar renames the final files.\n"
         "Placeholders: {name} {year} {season} {episode} {audio} {quality} {resolution} {ott} {languages} "
-        "{subtitles} {shortlang} {shortsub} {lib} {duration} {extension} {raw_name} {file_name}"
+        "{subtitles} {shortlang} {shortsub} {lib} {duration} {extension} {raw_name} {file_name}\n\n"
+        "<b>Counter</b> (numbers the files of the task 1, 2, 3 ... in order):\n"
+        "<code>{n}</code> = 1, 2, 3 ... 99, 100\n<code>{nn}</code> = 01, 02 ... 99, 100\n<code>{nnn}</code> = 001, 002 ... 100\n"
+        "<code>{32n}</code> = starts at 32: 32, 33, 34 ...  <code>{05nn}</code> = starts at 05: 05, 06, 07 ...\n"
+        "Example: <code>/cmd link -e -ar Naruto S01E{nn} [1080p] [Multi].mkv</code> gives "
+        "Naruto S01E01 [1080p] [Multi].mkv, Naruto S01E02 ..."
     ),
     "Extract/Zip": (
         "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e password (extract password protected)\n"
