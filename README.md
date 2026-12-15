@@ -255,3 +255,15 @@ It can be combined with the other placeholders and with `-n Naruto.zip`. If the 
 Example: `/l link -e -t thumb_link -ar Naruto S01E{2an} [1080p] [Multi].mkv -n Naruto S01.zip`
 `Naruto E001 ...mkv` -> `Naruto S01E01 [1080p] [Multi].mkv`, `Naruto E002 ...` -> `Naruto S01E02 ...`.
 Resolutions, years, codecs, bit depth, audio channels and sizes are ignored when the number is searched. If a name has no number, the position of the file (1, 2, 3 ...) is used. Works with the `{n}` counter formats of v1.23.0 and in the saved Auto Rename of `/us`.
+
+## v1.23.2: stall watchdog no longer stops tasks that only wait for another upload
+
+Telegram transfers of one account run one after another. A task that was queued behind a long (4 GB) upload moved no byte of its own and was stopped by the v1.22.2 watchdog ("Upload stalled") although nothing was wrong. Now the watchdog only stops a task when no upload of the bot moves any byte for `UPLOAD_STALL` seconds (default 600).
+
+## v1.23.3: big extractions no longer freeze the bot
+
+7-Zip / unrar / ffmpeg now yield CPU to the bot when it needs it (`EXTRACT_NICE`, default 10, 0 = off). They run at full speed when the CPU is free. On a small dyno (Heroku Basic) a 3-4 GB RAR extraction used all CPU for minutes, the bot could not answer Telegram (log: "System clock is off", "Request timed out", "Connection closed by the server") and running uploads stopped.
+
+## v1.23.4
+
+`EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.

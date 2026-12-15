@@ -228,7 +228,7 @@ def spawn(coro):
 
 async def run(*cmd, cwd=None, timeout=600):
     p = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd, preexec_fn=low_priority
     )
     try:
         out, err = await asyncio.wait_for(p.communicate(), timeout)
@@ -1167,11 +1167,21 @@ UNRAR = shutil.which("unrar")  # optional second engine for RAR archives 7-Zip c
 log.info("Archive tool: %s (unrar: %s)", SEVENZ, UNRAR or "not installed")
 
 
+def low_priority():
+    """Archive tools yield CPU to the bot when it needs it (nice), so a big extraction can not freeze the bot on a small dyno.
+    When nothing else needs the CPU the extraction runs at full speed. EXTRACT_NICE=0 switches this off."""
+    try:
+        if C.EXTRACT_NICE:
+            os.nice(C.EXTRACT_NICE)
+    except OSError:
+        pass
+
+
 async def run_7z(t, cmd, size, base=0, cwd=None):
     """Run 7z with -bsp1 and turn its percentage output into task progress."""
     p = await asyncio.create_subprocess_exec(
         *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        cwd=cwd,
+        cwd=cwd, preexec_fn=low_priority,
     )
     tail = b""
     try:
@@ -2047,6 +2057,9 @@ SAFE_PART = 1900 * 1024 * 1024  # size of the parts used when Telegram refuses a
 hsize_ = U.hsize
 
 
+UP_TICK = {"n": 0}  # counts upload progress of ALL tasks: a task queued behind another upload is not "stalled"
+
+
 async def upload_all(t, files, s):
     """Upload every file. The status shows ONE overall progress for all files together."""
     thumb = t.thumb or S.thumb_of(t.uid)
@@ -2068,6 +2081,7 @@ async def upload_all(t, files, s):
                 if USER:
                     USER.stop_transmission()
             part[i] = base + cur
+            UP_TICK["n"] += 1
             tick(t, sum(part.values()))
 
         return prog
@@ -2127,7 +2141,7 @@ async def upload_all(t, files, s):
         last, since = -1, time.time()
         while True:
             await asyncio.sleep(10)
-            cur = sum(part.values())
+            cur = (sum(part.values()), UP_TICK["n"])  # own bytes, or any other upload of this bot still moving
             if cur != last:
                 last, since = cur, time.time()
             elif time.time() - since > C.UPLOAD_STALL:
