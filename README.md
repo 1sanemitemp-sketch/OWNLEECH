@@ -241,3 +241,17 @@ Works in `-ar` and in the saved Auto Rename (`/us`). The files of the task are n
 
 Example: `/l link -e -t thumb_link -ar Naruto S01E{nn} [1080p] [Multi].mkv` -> `Naruto S01E01 [1080p] [Multi].mkv`, `Naruto S01E02 [1080p] [Multi].mkv` ...
 It can be combined with the other placeholders and with `-n Naruto.zip`. If the format ends with its own extension (`.mkv`) that extension is used.
+
+## v1.23.1: Auto Rename {an} (number from the original file name)
+
+`{an}` reads the number written in each ORIGINAL file name (E001, E01, E1, Ep 5, " - 07", "[03]") so you do not need a start number:
+
+| Format | Result for `... Naruto E003 ...` |
+|---|---|
+| `{an}` | 3 |
+| `{2an}` | 03 |
+| `{3an}` | 003 |
+
+Example: `/l link -e -t thumb_link -ar Naruto S01E{2an} [1080p] [Multi].mkv -n Naruto S01.zip`
+`Naruto E001 ...mkv` -> `Naruto S01E01 [1080p] [Multi].mkv`, `Naruto E002 ...` -> `Naruto S01E02 ...`.
+Resolutions, years, codecs, bit depth, audio channels and sizes are ignored when the number is searched. If a name has no number, the position of the file (1, 2, 3 ...) is used. Works with the `{n}` counter formats of v1.23.0 and in the saved Auto Rename of `/us`.

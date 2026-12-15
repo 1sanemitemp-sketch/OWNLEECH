@@ -275,8 +275,42 @@ NUM_TOKEN = re.compile(r"\{(\d*)(n+)\}")
 NAME_EXTS = {"mkv", "mp4", "avi", "webm", "mov", "m4v", "ts", "mp3", "m4a", "flac", "zip", "rar", "7z"}
 
 
+# {an} = the number found in the ORIGINAL file name (E001 / E01 / E1 / " - 07 " all give 1, 7 ...); {2an} = 01, {3an} = 001
+AUTO_TOKEN = re.compile(r"\{(\d*)an\}")
+_NOISE = re.compile(
+    r"(?i)(\b\d{3,4}p\b|\b[xh]\.?26[45]\b|\b\d+\s?bit\b|\bdd\+?\s?\d(\.\d)?\b|\baac\d?(\.\d)?\b|\b(19|20)\d{2}\b"
+    r"|\b\d+(\.\d+)?\s?(gb|mb|kbps|fps)\b|\bs\d{1,2}\b|\b\d(\.\d)\b|\b[257]\.1\b|\bpart\s?\d+\b)"
+)
+
+
+def detect_number(name):
+    """Episode / file number written in ``name`` (E001, E01, E1, Ep 5, "- 07", "[03]") or None."""
+    stem = os.path.splitext(name)[0]
+    start = (parse_name(name).get("start") or "").strip()
+    digits = re.sub(r"\D", "", start)
+    if digits:
+        return int(digits)
+    cleaned = _NOISE.sub(" ", stem)
+    found = re.findall(r"(?<![\w.])(\d{1,4})(?![\w.])", cleaned)
+    return int(found[-1]) if found else None
+
+
+def render_auto_number(template, name, index=None):
+    """Replace {an} / {2an} / {3an}: the number detected in the original file name (index + 1 when none is found)."""
+    if not AUTO_TOKEN.search(template):
+        return template
+    number = detect_number(name)
+    if number is None:
+        number = (index or 0) + 1
+
+    def one(m):
+        return str(number).zfill(int(m.group(1)) if m.group(1) else 1)
+
+    return AUTO_TOKEN.sub(one, template)
+
+
 def has_counter(template):
-    return bool(template and NUM_TOKEN.search(template))
+    return bool(template and (NUM_TOKEN.search(template) or AUTO_TOKEN.search(template)))
 
 
 def render_counter(template, index):
@@ -293,6 +327,7 @@ async def auto_renamed(template, original_name, path, index=None):
     """Render ``template`` for ``original_name``. Falls back to the original name on any failure."""
     if not template:
         return original_name
+    template = render_auto_number(template, original_name, index)
     if index is not None:
         template = render_counter(template, index)
     try:

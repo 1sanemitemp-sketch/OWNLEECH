@@ -3000,7 +3000,12 @@ USAGE = {
         "<code>{n}</code> = 1, 2, 3 ... 99, 100\n<code>{nn}</code> = 01, 02 ... 99, 100\n<code>{nnn}</code> = 001, 002 ... 100\n"
         "<code>{32n}</code> = starts at 32: 32, 33, 34 ...  <code>{05nn}</code> = starts at 05: 05, 06, 07 ...\n"
         "Example: <code>/cmd link -e -ar Naruto S01E{nn} [1080p] [Multi].mkv</code> gives "
-        "Naruto S01E01 [1080p] [Multi].mkv, Naruto S01E02 ..."
+        "Naruto S01E01 [1080p] [Multi].mkv, Naruto S01E02 ...\n\n"
+        "<b>Number from the original file name</b> (no start number needed):\n"
+        "<code>{an}</code> = 1, 2, 3 ... 100 | <code>{2an}</code> = 01, 02 ... 100 | <code>{3an}</code> = 001, 002 ... 100\n"
+        "It reads the number of every file (E001, E01, E1, Ep 5, - 07 ...). Example: "
+        "<code>/cmd link -e -ar Naruto S01E{2an} [1080p] [Multi].mkv -n Naruto S01.zip</code>; "
+        "Naruto E003 becomes Naruto S01E03 [1080p] [Multi].mkv. If no number is found in a name, the file position is used."
     ),
     "Extract/Zip": (
         "<b>Extract/Zip</b>: -e -z\n\n/cmd link -e password (extract password protected)\n"
