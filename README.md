@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.1: Playable split for big videos (like WZML-X)
+
+With `/us` -> Send As Media, a video bigger than the split limit is now cut with ffmpeg into playable parts (`name.part001.mkv`, `name.part002.mkv`, ...) and every part is uploaded as a video. With Send As Document the file is still split by bytes (`.001`, `.002`) and sent as documents. If ffmpeg cannot split a file, the old byte split is used as a fallback.
+
 ## v1.24.0: Leech Dump chats (like WZML-X)
 
 `/us` -> Leech Settings -> **Leech Dump**. Send the chat ID (`-1001234567890`) or `@username` of your channel / group (one per line for several, up to 5). The bot must already be an **admin** there. The chat name is read automatically and shown in the list; each chat has its own "Remove" button.

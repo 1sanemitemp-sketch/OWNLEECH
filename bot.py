@@ -1545,13 +1545,86 @@ def glob_escape(p):
     return re.sub(r"([\[\]\*\?])", r"[\1]", p)
 
 
-async def split_big(path, limit, equal=False, t=None):
+async def split_video(path, limit, chunk):
+    """Split a video into playable parts (name.part001.mkv ...) with ffmpeg, like WZML-X does for "Send As Media".
+
+    Returns the sorted part paths, or None when it did not work (the caller then falls back to a plain byte split).
+    """
+    info = await R.probe_info(path)
+    duration = info.get("duration", 0)
+    if duration <= 10:
+        return None
+    base, ext = os.path.splitext(path)
+    split_size = chunk - 3_000_000
+    if split_size < 1_000_000:
+        return None
+    parts_wanted = math.ceil(os.path.getsize(path) / chunk)
+    start, i, multi = 0, 1, True
+    outs = []
+
+    def cleanup():
+        for o in outs:
+            try:
+                os.remove(o)
+            except OSError:
+                pass
+
+    while i <= parts_wanted or start < duration - 4:
+        out = f"{base}.part{i:03}{ext}"
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", str(start), "-i", path, "-fs", str(split_size)]
+        if multi:
+            cmd += ["-map", "0"]
+        cmd += ["-map_chapters", "-1", "-async", "1", "-strict", "-2", "-c", "copy", out]
+        rc, _, err = await run(*cmd, timeout=3600)
+        if rc != 0 or not os.path.exists(out):
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+            if multi:  # -map 0 does not work for every file: try again without it
+                log.warning("video split failed (%s), retrying without -map 0", (err or "")[-150:])
+                multi = False
+                continue
+            log.warning("video split failed (%s), using the plain byte split", (err or "")[-150:])
+            cleanup()
+            return None
+        outs.append(out)
+        out_size = os.path.getsize(out)
+        if out_size > limit:  # part too big for Telegram: cut it smaller
+            split_size -= (out_size - limit) + 5_000_000
+            outs.pop()
+            os.remove(out)
+            continue
+        lpd = (await R.probe_info(out)).get("duration", 0)
+        if lpd <= 0:
+            cleanup()
+            return None
+        if lpd >= duration - start - 1:  # the rest of the video fitted into this part
+            break
+        if lpd <= 3:
+            outs.pop()
+            os.remove(out)
+            break
+        start += lpd - 3  # 3 seconds overlap, the same as WZML-X
+        i += 1
+    if len(outs) < 2:  # no real split happened
+        cleanup()
+        return None
+    os.remove(path)
+    return sorted(outs)
+
+
+async def split_big(path, limit, equal=False, t=None, media=False):
     size = os.path.getsize(path)
     if size <= limit:
         return [path]
     chunk = limit
     if equal:  # equal sized parts instead of full parts + one small leftover
         chunk = math.ceil(size / math.ceil(size / limit))
+    if media:  # Send As Media + video: playable video parts
+        parts = await split_video(path, limit, chunk)
+        if parts:
+            return parts
     pattern = glob_escape(path) + ".[0-9][0-9][0-9]"
     if t:
         t.status, t.name, t.total = "Split", shown(t, path), size
@@ -2102,7 +2175,7 @@ async def upload_all(t, files, s):
                 raise Cancelled
             t.name = shown(t, f)
             # split only now: the disk holds the parts of ONE file at a time, and every part is deleted once it is sent
-            parts = await split_big(f, limit, s["equal"], None)
+            parts = await split_big(f, limit, s["equal"], None, media=not s["as_doc"] and U.media_kind(f) == "video")
             res, base = [], 0
             for pf in parts:
                 psize = os.path.getsize(pf)
@@ -2121,7 +2194,7 @@ async def upload_all(t, files, s):
                         raise
                     # Telegram refused a very big file: send it again as smaller parts instead of failing the task
                     log.warning("task %s: %s too big for Telegram, resending as %s parts", t.id, os.path.basename(pf), hsize_(SAFE_PART))
-                    subs = await split_big(pf, SAFE_PART, True, None)
+                    subs = await split_big(pf, SAFE_PART, True, None, media=not s["as_doc"] and U.media_kind(pf) == "video")
                     for sp in subs:
                         res += await send_file(t, sp, s, thumb, make_prog(i, base))
                         try:
