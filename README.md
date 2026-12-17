@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.2: WZML-X style restart message
+
+After `/restart` the bot sends "Bot Restarted!" (date, time, timezone, branch, version) with an "Incomplete Tasks!" list to every chat that had a running task, mentioning each user with links to their stopped tasks. New variable `TIMEZONE` (default `Asia/Dhaka`).
+
 ## v1.24.1: Playable split for big videos (like WZML-X)
 
 With `/us` -> Send As Media, a video bigger than the split limit is now cut with ffmpeg into playable parts (`name.part001.mkv`, `name.part002.mkv`, ...) and every part is uploaded as a video. With Send As Document the file is still split by bytes (`.001`, `.002`) and sent as documents. If ffmpeg cannot split a file, the old byte split is used as a fallback.

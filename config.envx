@@ -113,6 +113,7 @@ TASKS_PER_PAGE=5
 # /stats -> Repo Stats. Already set to your repo by default - only change it if you move the repo.
 UPSTREAM_REPO=https://github.com/1sanemitemp-sketch/OWNLEECH
 UPSTREAM_BRANCH=main
+TIMEZONE=Asia/Dhaka
 # BOT_VERSION is read from version.py automatically. Leave it empty.
 BOT_VERSION=
 

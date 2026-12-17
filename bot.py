@@ -2865,11 +2865,19 @@ async def restart_cb(_, q):
             f.write(f"{msg.chat.id}\n{msg.id}\n{time.time()}\n")
     except OSError:
         pass
-    for chat in {t.chat_id for t in TASKS.values()}:
+    # remember who had running tasks: after the restart each chat gets an "Incomplete Tasks!" list (like WZML-X)
+    inc = {}
+    for t in list(TASKS.values()):
         try:
-            await send(app, chat, "⚠️ <b>The bot is restarting.</b> Running tasks were stopped, please send the link again.")
+            link = t.link if str(t.link).startswith("http") else (t.cmd_link or "")
+            inc.setdefault(str(t.chat_id), {}).setdefault(t.mention, []).append(link or "")
         except Exception:  # noqa: BLE001
             pass
+    try:
+        with open(RESTART_FILE + ".tasks", "w") as f:
+            json.dump(inc, f)
+    except OSError:
+        pass
     log.info("Restart requested by the owner")
     db.flush()
     if ARIA_PROC:
@@ -2880,19 +2888,70 @@ async def restart_cb(_, q):
     os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
+def _restart_header(chat_is_restart):
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo(C.TIMEZONE))
+    except Exception:  # noqa: BLE001
+        from datetime import datetime
+        now = datetime.now()
+    title = "Restarted Successfully!" if chat_is_restart else "Bot Restarted!"
+    return (
+        f"⌬ <b><i>{title}</i></b>\n"
+        f"┟ <b>Date:</b> {now.strftime('%d/%m/%y')}\n"
+        f"┠ <b>Time:</b> {now.strftime('%I:%M:%S %p')}\n"
+        f"┠ <b>TimeZone:</b> {C.TIMEZONE}\n"
+        f"┠ <b>Branch:</b> {C.UPSTREAM_BRANCH}\n"
+        f"┖ <b>Version:</b> {C.BOT_VERSION}"
+    )
+
+
 async def restart_notice():
-    """After a /restart: turn the 'Restarting...' message into 'Restarted Successfully!'."""
+    """After a /restart: 'Restarted Successfully!' in the owner's chat and an 'Incomplete Tasks!' list in every chat that had a running task (like WZML-X)."""
+    chat = mid = 0
+    took = 0.0
     try:
         with open(RESTART_FILE) as f:
-            chat, mid, at = f.read().split()[:3]
+            c, m_, at = f.read().split()[:3]
         os.remove(RESTART_FILE)
-        took = max(time.time() - float(at), 0)
-        await app.edit_message_text(
-            int(chat), int(mid),
-            f"<b>Restarted Successfully!</b>\n┃\n┠ <b>Version:</b> <code>{C.BOT_VERSION}</code>\n┖ <b>Took:</b> <code>{U.htime(took)}</code>",
-        )
-    except Exception:  # noqa: BLE001 - no restart pending / message gone
+        chat, mid, took = int(c), int(m_), max(time.time() - float(at), 0)
+    except Exception:  # noqa: BLE001 - no restart pending
         pass
+    inc = {}
+    try:
+        with open(RESTART_FILE + ".tasks") as f:
+            inc = json.load(f)
+        os.remove(RESTART_FILE + ".tasks")
+    except Exception:  # noqa: BLE001
+        pass
+    for cid, users in inc.items():
+        head = _restart_header(int(cid) == chat)
+        msg = head + "\n\n⌬ <b><i>Incomplete Tasks!</i></b>"
+        for tag, links in users.items():
+            entry = f"\n➲ <b>User:</b> {tag}\n┖ <b>Tasks:</b>"
+            for n, link in enumerate(links, 1):
+                entry += f" {n}. <a href='{link}'>L</a> |" if link else f" {n}. L |"
+            if len((msg + entry).encode()) > 4000:
+                await _safe_send(int(cid), msg)
+                msg = head
+            msg += entry
+        await _safe_send(int(cid), msg)
+    if chat and mid:
+        try:
+            await app.edit_message_text(
+                chat, mid,
+                f"<b>Restarted Successfully!</b>\n┃\n┠ <b>Version:</b> <code>{C.BOT_VERSION}</code>\n┖ <b>Took:</b> <code>{U.htime(took)}</code>",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _safe_send(chat, text):
+    try:
+        await send(app, chat, text)
+    except Exception as e:  # noqa: BLE001
+        log.warning("restart notice to %s failed: %s", chat, e)
 
 
 # ------------------------------------------------------------------ handlers: /botsettings (owner only)

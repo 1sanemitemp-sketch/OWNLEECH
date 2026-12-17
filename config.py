@@ -169,6 +169,7 @@ UPSTREAM_REPO = (
     .replace("https://github.com/", "").replace("http://github.com/", "").removesuffix("/").removesuffix(".git")
 )
 UPSTREAM_BRANCH = _str("UPSTREAM_BRANCH", "main")
+TIMEZONE = _str("TIMEZONE", "Asia/Dhaka")  # shown in the restart message
 AUTO_UPDATE = _bool("AUTO_UPDATE", True)  # start.sh / /restart pull the newest code from UPSTREAM_REPO first
 GITHUB_TOKEN = _str("GITHUB_TOKEN")  # only for a private UPSTREAM_REPO
 
