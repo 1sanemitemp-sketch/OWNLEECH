@@ -114,6 +114,8 @@ TASKS_PER_PAGE=5
 UPSTREAM_REPO=https://github.com/1sanemitemp-sketch/OWNLEECH
 UPSTREAM_BRANCH=main
 TIMEZONE=Asia/Dhaka
+# -ff: seconds one FFmpeg command may run on one file (default 7200 = 2 hours)
+FFMPEG_TIMEOUT=7200
 # BOT_VERSION is read from version.py automatically. Leave it empty.
 BOT_VERSION=
 

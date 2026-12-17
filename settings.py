@@ -80,6 +80,7 @@ DEFAULT = {
     "split": 0,  # split size in bytes (0 = auto / max)
     "equal": False,  # equal sized split parts
     "ytopts": "",  # yt-dlp options (JSON)
+    "ffcmds": "",  # FFmpeg command presets (JSON dict: key -> list of commands), used with -ff key
     "mediainfo": False,
     "dump": "",  # leech dump chats: JSON list of [chat_id, name]
     "defcookie": False,  # True: use the OWNER's cookies instead of your own (like WZML-X)
@@ -388,6 +389,68 @@ def yt_opts(uid):
     return opts
 
 
+FF_BAD = re.compile(r"^(?:pipe|file|concat|tcp|udp|rtmp|rtsp|http|https|ftp|sftp|data|subfile|async|cache|crypto|gopher|md5|rtp|srt):", re.I)
+
+
+def ff_check(cmd):
+    """Why a FFmpeg command preset is not allowed, or None when it is fine."""
+    import shlex
+
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return "has an unclosed quote"
+    if "-i" not in tokens:
+        return "has no <code>-i mltb...</code> input"
+    for k, x in enumerate(tokens):
+        if x == "-i":
+            if k + 1 >= len(tokens) or not tokens[k + 1].startswith("mltb"):
+                return "every input must be <code>-i mltb</code>, <code>-i mltb.mkv</code>, <code>-i mltb.video</code> ..."
+        elif x.startswith(("/", "~")) or "=/" in x or "../" in x or FF_BAD.match(x):
+            return f"<code>{html.escape(x[:40])}</code> is not allowed (files outside the task and network inputs are blocked)"
+    last = [x for x in tokens if x != "-del"][-1]
+    if not last.startswith("mltb"):
+        return "the output must be <code>mltb</code> or <code>mltb.ext</code> (last argument)"
+    return None
+
+
+def parse_ffcmds(text):
+    """FFmpeg presets text -> ({key: [commands]}, error)."""
+    text = (text or "").strip()
+    if not text:
+        return {}, None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        try:
+            import ast
+
+            data = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return None, 'Send a valid dict, e.g. <code>{"convert": ["-i mltb.audio -c:a libmp3lame -q:a 2 mltb.mp3"]}</code>'
+    if not isinstance(data, dict) or not data:
+        return None, "Send a dict of lists: <code>{\"key\": [\"-i mltb ... mltb\"]}</code>"
+    out = {}
+    for key, cmds in data.items():
+        if isinstance(cmds, str):
+            cmds = [cmds]
+        if not isinstance(cmds, (list, tuple)) or not cmds:
+            return None, f"<b>{html.escape(str(key))}</b> must be a non-empty list of commands"
+        for c in cmds:
+            if not isinstance(c, str) or not c.strip():
+                return None, f"<b>{html.escape(str(key))}</b> has an empty command"
+            why = ff_check(c)
+            if why:
+                return None, f"<b>{html.escape(str(key))}</b>: {why}"
+        out[str(key)] = [c.strip() for c in cmds]
+    return out, None
+
+
+def ffcmds_of(uid):
+    d, _ = parse_ffcmds(USERS.get(str(uid), {}).get("ffcmds", ""))
+    return d or {}
+
+
 def parse_ytopts(text):
     text = (text or "").strip()
     if not text:
@@ -522,6 +585,20 @@ MENUS = {
         "title": "Subtitle Stream Metadata", "label": "Subtitle Metadata", "set": "Set Subtitle Metadata",
         "back": "meta", "timeout": 120, "desc": "Metadata applied to every subtitle stream",
         "ask": META_ASK % ("title=My Subs", ""),
+    },
+    "ffcmds": {
+        "title": "FFmpeg Commands", "label": "FFMPEG_CMDS", "set": "Set FFmpeg Cmds", "back": "uni", "timeout": 120,
+        "desc": "Dict of list values of ffmpeg commands. You can set multiple ffmpeg commands for all files before upload. "
+        "Don't write ffmpeg at beginning, start directly with the arguments.\n"
+        "<b>Examples:</b> <code>{\"subtitle\": [\"-i mltb.mkv -c copy -c:s srt mltb.mkv\", \"-i mltb.video -c copy -c:s srt mltb\"], "
+        "\"convert\": [\"-i mltb.m4a -c:a libmp3lame -q:a 2 mltb.mp3\", \"-i mltb.audio -c:a libmp3lame -q:a 2 mltb.mp3\"], "
+        "\"extract\": [\"-i mltb -map 0:a -c copy mltb.mka -map 0:s -c copy mltb.srt\"]}</code>\n"
+        "<b>Notes:</b>\n- Add <code>-del</code> to the command you want the bot to delete the original file after it ran.\n"
+        "- To run one of the lists use <code>-ff subtitle</code> or <code>-ff convert</code> (the list key) in /l or /m.\n"
+        "- <code>mltb</code> is the file you work on: <code>mltb.mkv</code> = only mkv files, <code>mltb.video</code> = all videos, "
+        "<code>mltb.audio</code> = all audios, <code>mltb</code> = every file.\n"
+        "- The output is <code>mltb</code> (same extension) or <code>mltb.mp3</code> (new extension).",
+        "ask": "Send dict of FFMPEG_CMDS Options according to format.",
     },
     "ytopts": {
         "title": "YT-DLP Options", "label": "YT-DLP Options", "set": "Set YT-DLP Options", "back": "uni",
@@ -707,7 +784,7 @@ def _main(uid, s, user):
     )
     rows = [
         [
-            B(T("Universal Settings", _set(s, "ytopts", "mediainfo")), cb(uid, "go", "uni"), GREEN),
+            B(T("Universal Settings", _set(s, "ytopts", "mediainfo", "ffcmds")), cb(uid, "go", "uni"), GREEN),
             B(T("Mirror Settings", bool(s["pdkey"] or rclone_of(uid) or gdtoken_of(uid))), cb(uid, "go", "mirror"), GREEN),
         ],
         [
@@ -744,6 +821,7 @@ def _universal(uid, s, user):
         f"┟ <b>Name</b> → {_tag(uid, user)}\n"
         "┃\n"
         f"┠ <b>YT-DLP Options</b> → {_val(s['ytopts'])}\n"
+        f"┠ <b>FFmpeg Cmds</b> → {_val(', '.join(ffcmds_of(uid)))}\n"
         f"┠ <b>YT-DLP Cookies</b> → {_menu_value(uid, 'cookies', s)} ({'Owner' if s['defcookie'] else 'Yours'} used)\n"
         f"┠ <b>Daily Tasks</b> → {used if limit else '∞'} / {limit or '∞'} per day\n"
         f"┠ <b>Last Bot Used</b> → {htime(time.time() - last) + ' ago' if last else 'Never'}\n"
@@ -759,6 +837,7 @@ def _universal(uid, s, user):
                 RED if s["mediainfo"] else GREEN,
             ),
         ],
+        [B(T("FFmpeg Cmds", bool(s["ffcmds"])), cb(uid, "go", "m_ffcmds"), GREEN)],
         [
             B(T("Cookies", bool(cookies_of(uid))), cb(uid, "go", "m_cookies"), GREEN),
             B(
@@ -965,7 +1044,7 @@ def _split(uid, s, user):
 # ----------------------------------------------------------------- direct set: /us -s key value
 KEYS_HELP = (
     "thumb, prefix, suffix, remove, replace, caption, font, rename, mode, split, equal, shots, "
-    "mediainfo, ytopts, meta, vmeta, ameta, smeta, rmeta, pdkey, gdid, rcpath, updest, reset"
+    "mediainfo, ytopts, ffcmds, meta, vmeta, ameta, smeta, rmeta, pdkey, gdid, rcpath, updest, reset"
 )
 
 
@@ -987,6 +1066,7 @@ SET_USAGE = (
     "┠ <b>shots</b> → 0 to 10\n"
     "┠ <b>meta</b> / <b>vmeta</b> / <b>ameta</b> / <b>smeta</b> → <code>key=value|key2=value2</code>\n"
     "┠ <b>ytopts</b> → yt-dlp options\n"
+    "┠ <b>ffcmds</b> → FFmpeg command presets (dict), used with <code>-ff key</code>\n"
     "┠ <b>pdkey</b> → PixelDrain API key\n"
     "┠ <b>gdid</b> → Google Drive folder id / link for mirrors\n"
     "┠ <b>rcpath</b> → rclone destination like <code>gdrive:Mirror</code>\n"
@@ -1048,6 +1128,12 @@ def set_direct(uid, key, value):
     elif key in META_KEYS:
         if not clear and not parse_meta(value):
             return "❌ Use <code>key=value|key2=value2</code>, e.g. <code>title={basename}|author=@MyChannel</code>"
+        put(uid, key, "" if clear else value)
+    elif key == "ffcmds":
+        if not clear:
+            _, err = parse_ffcmds(value)
+            if err:
+                return "❌ " + err
         put(uid, key, "" if clear else value)
     elif key == "ytopts":
         if not clear:

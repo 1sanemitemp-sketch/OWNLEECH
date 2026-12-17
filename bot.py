@@ -380,6 +380,8 @@ class Task:
         self.dests = dests
         self.dumps = []  # leech dump chats of the user: every uploaded file is copied there too
         self.dump_failed = []  # names of the dump chats a copy could not reach
+        self.ffcmds = []  # -ff: FFmpeg command presets run on every video / audio before the upload
+        self.ff_failed = []  # names of the files an FFmpeg command failed on
         self.mode = mode  # leech | pd (PixelDrain) | gd (Google Drive) | rc (rclone)
         self.tgmsg = None  # replied Telegram file to download (instead of a link)
         self.ytdl = False  # started with /ytdl or /ytdlleech: yt-dlp downloads it
@@ -2297,6 +2299,8 @@ async def finish_ok(t, files, delivered):
             text += "\n\n<b>Dump :</b> " + ", ".join(html.escape(n) for n in ok)
         if t.dump_failed:
             text += "\n⚠️ <b>Dump failed :</b> " + ", ".join(html.escape(n) for n in t.dump_failed) + " (is the bot still an admin there?)"
+    if t.ff_failed:
+        text += "\n⚠️ <b>FFmpeg failed on :</b> " + ", ".join(html.escape(n) for n in t.ff_failed[:5]) + (" …" if len(t.ff_failed) > 5 else "") + " (sent as it was)"
     rows = None
     if not t.private and "PM" in where and BOT_USERNAME:
         rows = [[B("📥 Open Bot PM", url=f"https://t.me/{BOT_USERNAME}", style=GREEN)]]
@@ -2360,6 +2364,105 @@ def stage_word(t):
     return "Upload" if t.status.startswith("Upload") else ("Download" if t.status == "Download" else t.status)
 
 
+def resolve_ff(uid, text):
+    """-ff value -> (list of ffmpeg commands, error text). Keys of /us FFmpeg Cmds, or a list like ["-i mltb ... mltb"]."""
+    text = (text or "").strip()
+    if text.startswith("["):
+        import ast
+
+        try:
+            cmds = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return [], "❌ <code>-ff</code>: the list of commands is not valid."
+        if not isinstance(cmds, (list, tuple)) or not all(isinstance(c, str) for c in cmds) or not cmds:
+            return [], "❌ <code>-ff</code>: send a list of command strings."
+        for c in cmds:
+            why = S.ff_check(c)
+            if why:
+                return [], f"❌ <code>-ff</code>: {why}"
+        return [c.strip() for c in cmds], None
+    saved = S.ffcmds_of(uid)
+    keys = text.replace(",", " ").split()
+    missing = [k for k in keys if k not in saved]
+    if not saved:
+        return [], "❌ No FFmpeg commands saved. Set them in /us → Universal Settings → FFmpeg Cmds."
+    if missing:
+        return [], f"❌ Unknown FFmpeg key(s): <code>{html.escape(', '.join(missing))}</code>\nSaved keys: <code>{html.escape(', '.join(saved))}</code>"
+    return [c for k in keys for c in saved[k]], None
+
+
+async def run_ffmpeg(t, files):
+    """-ff: run the FFmpeg presets on every video / audio file (WZML-X style mltb.* names). Never fails the task."""
+    import shlex
+
+    for cmd in t.ffcmds:
+        tokens = shlex.split(cmd)
+        delete = "-del" in tokens
+        tokens = [x for x in tokens if x != "-del"]
+        if "-i" not in tokens:
+            continue
+        pos = tokens.index("-i") + 1
+        spec = tokens[pos].strip().lower()
+        if spec.endswith(".video"):
+            want = "video"
+        elif spec.endswith(".audio"):
+            want = "audio"
+        elif "." not in spec:
+            want = "all"
+        else:
+            want = os.path.splitext(spec)[1]
+        for f in list_files(t.dir):  # a snapshot: the outputs of this command are not processed again by it
+            if t.cancel:
+                raise Cancelled
+            kind = U.media_kind(f)
+            if kind not in ("video", "audio"):
+                continue
+            if want in ("video", "audio") and kind != want:
+                continue
+            if want not in ("all", "video", "audio") and not f.lower().endswith(want):
+                continue
+            d = os.path.dirname(f)
+            base, fext = os.path.splitext(os.path.basename(f))
+            args = list(tokens)
+            args[pos] = f
+            outs = []
+            for j, x in enumerate(args):
+                if j == pos or not x.startswith("mltb"):
+                    continue
+                if x == "mltb":
+                    out = f"ffmpeg{j}.{base}{fext}"
+                else:
+                    bo, oext = os.path.splitext(x)
+                    if oext:
+                        out = (f"ffmpeg{j}." if bo == "mltb" and oext.lower() == fext.lower() else "") + x.replace("mltb", base)
+                    else:
+                        out = x.replace("mltb", base) + fext
+                out = os.path.join(d, out)
+                args[j] = out
+                outs.append(out)
+            if not outs:
+                continue
+            t.status, t.name = "FFmpeg", os.path.basename(f)
+            rc, _, err = await run("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args, cwd=d, timeout=C.FFMPEG_TIMEOUT)
+            if t.cancel:
+                raise Cancelled
+            if rc != 0 or not all(os.path.exists(o) and os.path.getsize(o) > 0 for o in outs):
+                log.warning("task %s: ffmpeg cmd failed on %s: %s", t.id, os.path.basename(f), err[-300:])
+                for o in outs:
+                    if os.path.exists(o):
+                        os.remove(o)
+                if os.path.basename(f) not in t.ff_failed:
+                    t.ff_failed.append(os.path.basename(f))
+                continue
+            if delete:
+                os.remove(f)
+                for o in outs:  # ffmpeg3.name.mkv -> name.mkv (the original is gone)
+                    m = re.match(r"^ffmpeg\d+\.(.+)$", os.path.basename(o))
+                    if m and not os.path.exists(os.path.join(d, m.group(1))):
+                        os.replace(o, os.path.join(d, m.group(1)))
+    return list_files(t.dir)
+
+
 async def run_task(t):
     s = S.get(t.uid)
     if t.as_doc is not None:  # -doc / -med for this task only
@@ -2382,6 +2485,8 @@ async def run_task(t):
             t.name = os.path.basename(files[0])
         if t.extract:
             files = await extract(t)
+        if t.ffcmds:
+            files = await run_ffmpeg(t, files)
         if t.zip:
             files = await make_zip(t, files)
         elif t.new_name and len(files) == 1:
@@ -2435,13 +2540,13 @@ async def run_task(t):
 
 # ------------------------------------------------------------------ command parsing
 FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar", "-up"}
-OPT_FLAGS = {"-i", "-b", "-m", "-au", "-ap", "-h", "-doc", "-med"}
+OPT_FLAGS = {"-i", "-b", "-m", "-au", "-ap", "-h", "-doc", "-med", "-ff"}
 _RANGE = re.compile(r"^\d*:\d*$|^\d+$")
 
 
 def take_opts(tokens):
     """Pull the WZML-X style options (-i -b -m -au -ap -h -doc -med) out of the tokens: (opts, rest)."""
-    o = {"i": 0, "b": None, "m": "", "au": "", "ap": "", "h": [], "doc": None}
+    o = {"i": 0, "b": None, "m": "", "au": "", "ap": "", "h": [], "doc": None, "ff": ""}
     rest, i = [], 0
 
     def stop(x):
@@ -2481,6 +2586,12 @@ def take_opts(tokens):
                     cur[1] = (cur[1] + " " + x).strip()
                 i += 1
             o["h"] = [f"{k.strip()}: {v.strip()}" for k, v in o["h"] if k.strip() and v.strip()]
+        elif tk == "-ff":  # FFmpeg preset key(s) (or a list of commands) saved in /us -> Universal Settings
+            parts = []
+            while i + 1 < len(tokens) and not stop(tokens[i + 1]):
+                parts.append(tokens[i + 1])
+                i += 1
+            o["ff"] = " ".join(parts)
         elif tk == "-doc":
             o["doc"] = True
         elif tk == "-med":
@@ -2555,7 +2666,7 @@ def help_text(owner=False):
         "<b>NOTE:</b> Try each command without any argument to see more details.\n",
         f"{_c('leech', 'l')}: Start leeching to Telegram. Args: <code>-i</code> multi, <code>-b</code> bulk, "
         "<code>-m</code> same folder, <code>-n</code> name, <code>-z</code> zip, <code>-e</code> extract, <code>-t</code> thumb, "
-        "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>.",
+        "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>, <code>-ff</code> ffmpeg.",
         f"{_c('mirror', 'm')}: Mirror a link: <code>-up gd</code> GDrive, <code>-up rcl</code> RClone, <code>-pd</code> PixelDrain.",
         f"{_c('ytdlleech', 'yl')}: Leech links of yt-dlp supported sites (YouTube and 1000+ more). Same args as /l.",
         f"{_c('ytdl', 'y')}: Mirror links of yt-dlp supported sites. Same args as /m.",
@@ -3139,7 +3250,7 @@ USAGE_MAIN = (
     "4. Google Drive links (file or folder, also private ones with your token.pickle or rclone) and "
     "<code>remote:path</code> / <code>mrcc:remote:path</code> of your rclone.conf work too.\n"
     "5. Arguments: <b>-i</b> multi, <b>-b</b> bulk, <b>-m</b> same folder, <b>-au -ap</b> login, <b>-h</b> headers, "
-    "<b>-doc -med</b>, <b>-n -z -e -t -ar</b>. Tap the buttons below for details.\n"
+    "<b>-doc -med</b>, <b>-ff</b> ffmpeg, <b>-n -z -e -t -ar</b>. Tap the buttons below for details.\n"
     "6. /mirror uploads with <b>-up gd</b> (Google Drive), <b>-up rcl</b> or <b>-up remote:path</b> (RClone) or <b>-pd</b> (PixelDrain)."
 )
 USAGE = {
@@ -3220,6 +3331,14 @@ USAGE = {
         "<b>Custom headers</b>: -h\n\n/cmd link -h Key: value Key2: value2\n"
         "Example: /cmd link -h Authorization: Bearer abc123 Cookie: session=xyz\n"
         "Sent with the download request of this task only. Put -h after the link."
+    ),
+    "FFmpeg-Cmds": (
+        "<b>FFmpeg Commands</b>: -ff\n\n/cmd link -ff key\n/cmd link -ff key1 key2\n"
+        "Runs your saved FFmpeg commands on every video / audio before the upload. Save them in "
+        "/us → Universal Settings → FFmpeg Cmds, for example "
+        "<code>{\"convert\": [\"-i mltb.audio -c:a libmp3lame -q:a 2 mltb.mp3\"]}</code> and use <code>-ff convert</code>.\n"
+        "• <code>mltb</code> = the file, <code>mltb.mkv</code> = only mkv, <code>mltb.video</code> = all videos, <code>mltb.audio</code> = all audios.\n"
+        "• Add <code>-del</code> to a command to delete the original file after it ran."
     ),
     "Doc/Media": (
         "<b>Upload type for this task</b>: -doc -med\n\n/cmd link -doc (send as document)\n/cmd link -med (send as media)\n"
@@ -3467,8 +3586,16 @@ async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=Fals
         )
         return False
 
+    ffcmds = []
+    if opts.get("ff"):
+        ffcmds, why = resolve_ff(uid, opts["ff"])
+        if why:
+            await reply(m, why)
+            return False
+
     S.bump_daily(uid)
     t = Task(m, link, z, e, name, thumb, dests, mode)
+    t.ffcmds = ffcmds
     if mode == "leech":
         t.dumps = S.dumps_of(uid)
     t.rename_tpl = ar or ""
