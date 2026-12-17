@@ -81,6 +81,7 @@ DEFAULT = {
     "equal": False,  # equal sized split parts
     "ytopts": "",  # yt-dlp options (JSON)
     "mediainfo": False,
+    "dump": "",  # leech dump chats: JSON list of [chat_id, name]
     "defcookie": False,  # True: use the OWNER's cookies instead of your own (like WZML-X)
     "meta": "",  # global metadata  key=value|key=value
     "ameta": "",  # audio stream metadata
@@ -122,6 +123,39 @@ def put(uid, key, value):
     USERS.setdefault(str(uid), {})[key] = value
     _save()
     db.user_set(uid, USERS[str(uid)])
+
+
+MAX_DUMPS = 5
+
+
+def dumps_of(uid):
+    """The user's leech dump chats as [(chat_id, name), ...]."""
+    try:
+        data = json.loads(get(uid)["dump"] or "[]")
+        return [(int(c), str(n)) for c, n in data]
+    except (ValueError, TypeError):
+        return []
+
+
+def _dump_save(uid, items):
+    put(uid, "dump", json.dumps([[c, n] for c, n in items]) if items else "")
+
+
+def dump_add(uid, chat_id, name):
+    """Add (or rename) a dump chat. Returns False when the limit is reached."""
+    items = [(c, n) for c, n in dumps_of(uid) if c != chat_id]
+    if len(items) >= MAX_DUMPS:
+        return False
+    items.append((chat_id, name))
+    _dump_save(uid, items)
+    return True
+
+
+def dump_del(uid, index):
+    items = dumps_of(uid)
+    if 0 <= index < len(items):
+        items.pop(index)
+        _dump_save(uid, items)
 
 
 def has_changes(uid):
@@ -515,6 +549,13 @@ MENUS = {
         "desc": "Where <code>/mirror -up rcl</code> uploads: remote name from your rclone.conf and a path",
         "ask": "Send the path, e.g. <code>gdrive:Mirror</code> or <code>onedrive:Movies/New</code>",
     },
+    "dump": {
+        "title": "Leech Dump", "label": "Dump Chats", "set": "Add Dump Chat", "back": "leech", "timeout": 90,
+        "desc": "Every file you leech is also copied to your dump chats. Add the bot as an admin of the chat "
+        "(post permission) and send the chat ID. The chat name is read automatically",
+        "ask": "Send the chat ID (like <code>-1001234567890</code>) or the <code>@username</code> of your channel / group. "
+        "To add several, send one per line. The bot must already be an admin there.",
+    },
     "cookies": {
         "title": "YT-DLP Cookies", "label": "Cookies.txt", "set": "Set Cookies", "back": "uni",
         "desc": "Cookies for /ytl and /yd (YouTube sign-in or 'confirm you are not a bot', private videos, age limits). "
@@ -535,6 +576,11 @@ def _menu_value(uid, kind, s):
         return "Exists" if thumb_of(uid) else "Not Exists"
     if kind == "rclone":
         return "Exists" if rclone_of(uid) else "Not Exists"
+    if kind == "dump":
+        items = dumps_of(uid)
+        if not items:
+            return "<i>Not Exists</i>"
+        return "".join(f"\n┃   {i}. <b>{_e(n)}</b> · <code>{c}</code>" for i, (c, n) in enumerate(items, 1))
     if kind == "cookies":
         return "Yours" if cookies_of(uid) else ("Owner's" if cookie_file(uid) else "Not Exists")
     if kind == "gdtoken":
@@ -547,6 +593,8 @@ def _menu_exists(uid, kind, s):
         return bool(thumb_of(uid))
     if kind == "rclone":
         return bool(rclone_of(uid))
+    if kind == "dump":
+        return bool(dumps_of(uid))
     if kind == "cookies":
         return bool(cookies_of(uid))
     if kind == "gdtoken":
@@ -563,7 +611,10 @@ def _menu(uid, kind, s, user):
         f"┖ <b>Description</b> → <i>{m['desc']}</i>"
     )
     rows = [[B(m["set"], cb(uid, "ask", kind), GREEN)]]
-    if _menu_exists(uid, kind, s):
+    if kind == "dump":
+        for i, (_c, n) in enumerate(dumps_of(uid)):
+            rows.append([B(f"🗑 Remove {n}"[:40], cb(uid, "clr", f"dump:{i}"), RED)])
+    elif _menu_exists(uid, kind, s):
         rows.append([B("Remove", cb(uid, "clr", kind), RED)])
     rows.append(_tail(uid, m["back"]))
     return text, rows
@@ -588,7 +639,9 @@ def prompt_rows(uid, kind):
 
 
 def clear_value(uid, kind):
-    if kind == "thumb":
+    if kind.startswith("dump:"):
+        dump_del(uid, int(kind.split(":", 1)[1]))
+    elif kind == "thumb":
         delete_thumb(uid)
     elif kind == "rclone":
         delete_rclone(uid)
@@ -784,6 +837,7 @@ def _leech(uid, s, user):
         f"┠ <b>Leech Caption</b> → {_val(s['caption'], 900)}\n"
         f"┠ <b>Caption Font</b> → {FONTS[s['font']][0]}\n"
         f"┠ <b>Auto Rename</b> → {_val(s['rename'])}\n"
+        f"┠ <b>Leech Dump</b> → {', '.join(_e(n) for _c, n in dumps_of(uid)) or '<i>Not Exists</i>'}\n"
         f"┠ <b>Leech Metadata</b> → {'Remove All' if s['rmeta'] else _val(s['meta'])}\n"
         f"┖ <b>Screenshots</b> → {shots if shots else 'Disabled'}"
     )
@@ -817,6 +871,7 @@ def _leech(uid, s, user):
             B(T("Auto Rename", bool(s["rename"])), cb(uid, "go", "m_rename"), GREEN),
             B(T("Leech Metadata", _set(s, "meta", "vmeta", "ameta", "smeta", "rmeta")), cb(uid, "go", "meta"), GREEN),
         ],
+        [B(T("Leech Dump", bool(dumps_of(uid))), cb(uid, "go", "m_dump"), GREEN)],
         _tail(uid, "main"),
     ]
     return text, rows

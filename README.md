@@ -267,3 +267,8 @@ Telegram transfers of one account run one after another. A task that was queued 
 ## v1.23.4
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
+
+## v1.24.0: Leech Dump chats (like WZML-X)
+
+`/us` -> Leech Settings -> **Leech Dump**. Send the chat ID (`-1001234567890`) or `@username` of your channel / group (one per line for several, up to 5). The bot must already be an **admin** there. The chat name is read automatically and shown in the list; each chat has its own "Remove" button.
+Every file you leech is uploaded as before (your PM) and a copy is sent to all your dump chats. The "Leech Completed" message lists the dump chats, and warns when a copy could not be delivered.

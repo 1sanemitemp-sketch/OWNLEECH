@@ -378,6 +378,8 @@ class Task:
         self.password = None
         self.extractor = "7z"
         self.dests = dests
+        self.dumps = []  # leech dump chats of the user: every uploaded file is copied there too
+        self.dump_failed = []  # names of the dump chats a copy could not reach
         self.mode = mode  # leech | pd (PixelDrain) | gd (Google Drive) | rc (rclone)
         self.tgmsg = None  # replied Telegram file to download (instead of a link)
         self.ytdl = False  # started with /ytdl or /ytdlleech: yt-dlp downloads it
@@ -1976,6 +1978,13 @@ async def send_file(t, f, s, thumb, prog):
             delivered.append((name, await copy_to(sent, extra, reply_kwargs(t.cmd.id) if in_group(extra) else {})))
         except Exception as e:  # noqa: BLE001
             log.warning("copy to %s failed: %r", extra, e)
+    for dump_id, dump_name in t.dumps:  # leech dump: a copy of every file goes to the user's dump chats
+        try:
+            await copy_to(sent, dump_id, {})
+        except Exception as e:  # noqa: BLE001
+            log.warning("copy to dump %s failed: %r", dump_id, e)
+            if dump_name not in t.dump_failed:
+                t.dump_failed.append(dump_name)
 
     if is_video and s["shots"] and not t.cancel:
         await send_shots(t, f, dur, s["shots"], rk, tag)
@@ -2209,6 +2218,12 @@ async def finish_ok(t, files, delivered):
         text += "\n\n<b>Files :</b>\n" + "\n".join(f"{i}. {l}" for i, l in enumerate(lines[:10], 1))
         if len(lines) > 10:
             text += f"\n… and {len(lines) - 10} more"
+    if t.dumps and t.mode == "leech":
+        ok = [n for _c, n in t.dumps if n not in t.dump_failed]
+        if ok:
+            text += "\n\n<b>Dump :</b> " + ", ".join(html.escape(n) for n in ok)
+        if t.dump_failed:
+            text += "\n⚠️ <b>Dump failed :</b> " + ", ".join(html.escape(n) for n in t.dump_failed) + " (is the bot still an admin there?)"
     rows = None
     if not t.private and "PM" in where and BOT_USERNAME:
         rows = [[B("📥 Open Bot PM", url=f"https://t.me/{BOT_USERNAME}", style=GREEN)]]
@@ -3322,6 +3337,8 @@ async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=Fals
 
     S.bump_daily(uid)
     t = Task(m, link, z, e, name, thumb, dests, mode)
+    if mode == "leech":
+        t.dumps = S.dumps_of(uid)
     t.rename_tpl = ar or ""
     t.password = pw
     t.tgmsg = tgmsg
@@ -3764,7 +3781,7 @@ async def _us_cb(_, q):
     elif act == "clr":
         kind = args[0]
         S.clear_value(uid, kind)
-        target, note = "m_" + kind, "Removed"
+        target, note = "m_" + kind.split(":")[0], "Removed"
     elif act == "reset":
         target = "confirm"
     elif act == "resetyes":
@@ -3882,6 +3899,38 @@ async def pending_h(_, m):
             PENDING[uid] = p
             return await reply(m, "❌ That does not look like a cookies.txt (Netscape format, tab separated).")
         S.sync_cookies(uid)
+    elif kind == "dump":
+        tokens = [x for x in re.split(r"[\s,]+", (m.text or "").strip()) if x]
+        if not tokens:
+            PENDING[uid] = p
+            return await reply(m, "❌ Send the chat ID like <code>-1001234567890</code> or <code>@channelname</code>.")
+        added, errors = [], []
+        for tok in tokens[:S.MAX_DUMPS]:
+            tok = re.sub(r"^https?://t\.me/", "@", tok)
+            ref = int(tok) if re.fullmatch(r"-?\d+", tok) else tok
+            try:
+                chat = await app.get_chat(ref)
+                if chat.type not in (enums.ChatType.CHANNEL, enums.ChatType.SUPERGROUP, enums.ChatType.GROUP):
+                    errors.append(f"<code>{html.escape(tok)}</code>: it must be a channel or a group")
+                    continue
+                me = await app.get_chat_member(chat.id, "me")
+                if me.status not in (enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER):
+                    errors.append(f"<b>{html.escape(chat.title or tok)}</b>: make the bot an admin there first")
+                    continue
+                if not S.dump_add(uid, chat.id, chat.title or str(chat.id)):
+                    errors.append(f"limit reached: only {S.MAX_DUMPS} dump chats are allowed")
+                    break
+                added.append(chat.title or str(chat.id))
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+                why = "chat not found, or the bot is not a member of it" if ("PEER_ID" in err or "CHANNEL_INVALID" in err or "USERNAME" in err or "not found" in err.lower()) else type(e).__name__
+                errors.append(f"<code>{html.escape(tok)}</code>: {why}")
+        if errors:
+            await reply(m, ("✅ Added: " + ", ".join(html.escape(x) for x in added) + "\n" if added else "")
+                        + "❌ " + "\n❌ ".join(errors))
+            if not added:
+                PENDING[uid] = p
+                return
     elif kind == "gdtoken":
         if not m.document:
             PENDING[uid] = p
