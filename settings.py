@@ -408,9 +408,9 @@ def ff_check(cmd):
                 return "every input must be <code>-i mltb</code>, <code>-i mltb.mkv</code>, <code>-i mltb.video</code> ..."
         elif x.startswith(("/", "~")) or "=/" in x or "../" in x or FF_BAD.match(x):
             return f"<code>{html.escape(x[:40])}</code> is not allowed (files outside the task and network inputs are blocked)"
-    last = [x for x in tokens if x != "-del"][-1]
-    if not last.startswith("mltb"):
-        return "the output must be <code>mltb</code> or <code>mltb.ext</code> (last argument)"
+    inputs = {k + 1 for k, x in enumerate(tokens) if x == "-i"}
+    if not any(x.startswith("mltb") for k, x in enumerate(tokens) if k not in inputs):
+        return "the output must be <code>mltb</code> or <code>mltb.ext</code>"
     return None
 
 
@@ -587,17 +587,16 @@ MENUS = {
         "ask": META_ASK % ("title=My Subs", ""),
     },
     "ffcmds": {
-        "title": "FFmpeg Commands", "label": "FFMPEG_CMDS", "set": "Set FFmpeg Cmds", "back": "uni", "timeout": 120,
-        "desc": "Dict of list values of ffmpeg commands. You can set multiple ffmpeg commands for all files before upload. "
-        "Don't write ffmpeg at beginning, start directly with the arguments.\n"
-        "<b>Examples:</b> <code>{\"subtitle\": [\"-i mltb.mkv -c copy -c:s srt mltb.mkv\", \"-i mltb.video -c copy -c:s srt mltb\"], "
-        "\"convert\": [\"-i mltb.m4a -c:a libmp3lame -q:a 2 mltb.mp3\", \"-i mltb.audio -c:a libmp3lame -q:a 2 mltb.mp3\"], "
-        "\"extract\": [\"-i mltb -map 0:a -c copy mltb.mka -map 0:s -c copy mltb.srt\"]}</code>\n"
-        "<b>Notes:</b>\n- Add <code>-del</code> to the command you want the bot to delete the original file after it ran.\n"
-        "- To run one of the lists use <code>-ff subtitle</code> or <code>-ff convert</code> (the list key) in /l or /m.\n"
-        "- <code>mltb</code> is the file you work on: <code>mltb.mkv</code> = only mkv files, <code>mltb.video</code> = all videos, "
-        "<code>mltb.audio</code> = all audios, <code>mltb</code> = every file.\n"
-        "- The output is <code>mltb</code> (same extension) or <code>mltb.mp3</code> (new extension).",
+        "title": "FFmpeg Commands", "label": "FFMPEG_CMDS", "set": "Set FFmpeg Cmds", "back": "uni", "timeout": 60,
+        "desc": "Dict of list values of ffmpeg commands. Use one with <code>-ff key</code> in /l or /m.",
+        "guide": "You can set multiple ffmpeg commands for all files before upload. Don't write ffmpeg at beginning, "
+        "start directly with the arguments.\n<b>Examples:</b> <code>{\"subtitle\": [\"-i mltb.mkv -c copy -c:s srt mltb.mkv\", "
+        "\"-i mltb.video -c copy -c:s srt mltb\"], \"convert\": [\"-i mltb.m4a -c:a libmp3lame -q:a 2 mltb.mp3\", "
+        "\"-i mltb.audio -c:a libmp3lame -q:a 2 mltb.mp3\"]}</code>\n<b>Notes:</b>\n"
+        "- Add <code>-del</code> to the command you want the bot to delete the original file after it ran.\n"
+        "- To run a list use <code>-ff subtitle</code> (the list key) in /l or /m.\n"
+        "- <code>mltb.mkv</code> = only mkv, <code>mltb.video</code> = all videos, <code>mltb.audio</code> = all audios, "
+        "<code>mltb</code> = every file. The output is <code>mltb</code> (same extension) or <code>mltb.mp3</code> (new extension).",
         "ask": "Send dict of FFMPEG_CMDS Options according to format.",
     },
     "ytopts": {
@@ -704,8 +703,9 @@ def prompt_text(uid, kind):
         f"⌬ <b>{m['title']} :</b>\n"
         "│\n"
         f"┠ <b>{m['label']}</b> → {_menu_value(uid, kind, s)}\n"
-        f"┖ <b>Description</b> → <i>{m['desc']}</i>\n\n"
-        f"<i>{m['ask']}</i>\n"
+        f"┖ <b>Description</b> → <i>{m['desc']}</i>\n"
+        + (f"\n{m['guide']}\n\n" if m.get("guide") else "")
+        + f"<i>{m['ask']}</i>\n"
         f"┖ <b>Time Left :</b> <code>{timeout_of(kind)} sec</code>\n"
         "<i>(In groups, reply to this message.)</i>"
     )

@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.4: FFmpeg Cmds menu
+
+The long FFmpeg guide shows only after tapping Set (the menu itself is short), time limit 60 s like WZML-X. Commands may end with extra options like `-y -del` after the output (WZML-X style).
+
 ## v1.24.3: FFmpeg commands (`-ff`, like WZML-X)
 
 `/us` -> Universal Settings -> **FFmpeg Cmds**: save a dict of ffmpeg command lists, for example `{"convert": ["-i mltb.audio -c:a libmp3lame -q:a 2 mltb.mp3"]}`. Use it in `/l`, `/m`, `/yl`, `/y` with `-ff convert` (several keys: `-ff key1 key2`, or a list of commands directly). `mltb` is the file (`mltb.mkv` only mkv, `mltb.video` all videos, `mltb.audio` all audios), `-del` deletes the original after the command ran. Commands run after download/extract and before zip, rename and upload. Inputs other than `mltb` and files outside the task are blocked. New variable `FFMPEG_TIMEOUT` (default 7200 s per file). Also `/us -s ffcmds <dict>`.

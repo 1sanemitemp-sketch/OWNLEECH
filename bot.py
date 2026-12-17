@@ -2398,7 +2398,7 @@ async def run_ffmpeg(t, files):
     for cmd in t.ffcmds:
         tokens = shlex.split(cmd)
         delete = "-del" in tokens
-        tokens = [x for x in tokens if x != "-del"]
+        tokens = [x for x in tokens if x not in ("-del", "-y")]
         if "-i" not in tokens:
             continue
         pos = tokens.index("-i") + 1
