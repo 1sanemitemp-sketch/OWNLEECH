@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.8: self-healing bot login
+
+If Telegram answers `AUTH_KEY_DUPLICATED` / `AUTH_KEY_UNREGISTERED` for the bot login stored in MongoDB, the bot now deletes that stored login and starts again once, logging in fresh with `BOT_TOKEN`, instead of staying offline.
+
 ## v1.24.7: /encinfo with a link
 
 `/encinfo https://site/file.mkv` (or reply to a message that contains a direct link) reads only the first 24 MB of the link (HTTP Range) and gives the same report. If the track list is at the end of the file, ffprobe reads it from the link directly.

@@ -4475,7 +4475,23 @@ async def main():
     await start_aria()
     try:
         await app.start()
+        os.environ.pop("LEECH_LOGIN_RETRY", None)
     except Exception as e:  # noqa: BLE001
+        if (
+            type(e).__name__ in ("AuthKeyDuplicated", "AuthKeyUnregistered", "AuthKeyInvalid")
+            and db.ENABLED and os.environ.get("LEECH_LOGIN_RETRY") != "1"
+        ):
+            # the login stored in MongoDB is not accepted any more (same key used twice, or revoked):
+            # forget it and start again, the next start logs in with BOT_TOKEN and stores a fresh one
+            bid = (C.BOT_TOKEN.split(":")[0] or "0")
+            log.warning("Stored bot login rejected (%s): dropping it and logging in again", type(e).__name__)
+            db.kv_del(f"session_{bid}")
+            try:
+                os.remove(os.path.join(str(limits.DATA), f"leechbot_{bid}.session"))
+            except OSError:
+                pass
+            os.environ["LEECH_LOGIN_RETRY"] = "1"
+            os.execv(sys.executable, [sys.executable] + sys.argv)
         log.error(
             "Telegram login failed: %r\nCheck API_ID / API_HASH (my.telegram.org) and BOT_TOKEN (@BotFather): "
             "no spaces or quotes, token must be the newest one.", e,

@@ -100,6 +100,16 @@ def kv_set(key, value):
         _q.put((lambda: col("kv").replace_one({"_id": key}, {"_id": key, "v": value}, upsert=True), ()))
 
 
+def kv_del(key):
+    """Delete a key right now (used to drop a stored Telegram login that Telegram no longer accepts)."""
+    if not ENABLED:
+        return
+    try:
+        col("kv").delete_one({"_id": key})
+    except Exception as e:  # noqa: BLE001
+        log.warning("MongoDB delete failed: %r", e)
+
+
 # ---- users (per-user settings)
 def users_all():
     try:
