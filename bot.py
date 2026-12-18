@@ -3988,6 +3988,30 @@ def encinfo_summary(info, size, tg_duration, minfo_text):
     return "\n".join(lines)
 
 
+async def encinfo_fetch_url(url, path):
+    """Download only the first ENC_HEAD_MB of a direct link (HTTP Range). Returns the full file size (0 = unknown)."""
+    limit = ENC_HEAD_MB * 1024 * 1024
+    timeout = aiohttp.ClientTimeout(total=300, sock_connect=30)
+    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "Mozilla/5.0", "Range": f"bytes=0-{limit - 1}"}) as ses:
+        async with ses.get(url, allow_redirects=True) as r:
+            if r.status not in (200, 206):
+                raise RuntimeError(f"the server answered HTTP {r.status}")
+            total = 0
+            cr = r.headers.get("Content-Range", "")
+            if "/" in cr and cr.rsplit("/", 1)[1].isdigit():
+                total = int(cr.rsplit("/", 1)[1])
+            elif r.headers.get("Content-Length", "").isdigit() and r.status == 200:
+                total = int(r.headers["Content-Length"])
+            got = 0
+            with open(path, "wb") as f:
+                async for chunk in r.content.iter_chunked(1 << 20):
+                    f.write(chunk)
+                    got += len(chunk)
+                    if got >= limit:
+                        break
+    return total
+
+
 @app.on_message(filters.command(cmds("encinfo", "ei")))
 async def encinfo_cmd(_, m):
     """Reply to a video / file: full encoding info (codec, bitrate, x264 / x265 settings, tracks) as a text file."""
@@ -3995,10 +4019,24 @@ async def encinfo_cmd(_, m):
         return
     rep = m.reply_to_message
     media = rep and (rep.video or rep.document or rep.audio)
+    url = None
     if not media:
-        return await reply(m, "Reply to a video / file with <code>/encinfo</code> to get its full encoding info.")
-    name = getattr(media, "file_name", None) or f"file_{rep.id}.mkv"
-    size = getattr(media, "file_size", 0) or 0
+        pool = " ".join((m.command or [])[1:]) + " " + ((rep.text or rep.caption or "") if rep else "")
+        found = re.search(r"https?://\S+", pool)
+        url = found.group(0) if found else None
+    if not media and not url:
+        return await reply(
+            m, "Reply to a video / file with <code>/encinfo</code> to get its full encoding info.\n"
+            "A direct download link works too: <code>/encinfo https://site/file.mkv</code>"
+        )
+    if url:
+        from urllib.parse import unquote, urlparse
+
+        name = unquote(os.path.basename(urlparse(url).path)) or "file.mkv"
+        size = 0
+    else:
+        name = getattr(media, "file_name", None) or f"file_{rep.id}.mkv"
+        size = getattr(media, "file_size", 0) or 0
     wait = await reply(m, "<i>Reading encoding info ...</i>")
     work = os.path.join(C.DOWNLOAD_DIR, f"encinfo_{m.chat.id}_{m.id}")
     os.makedirs(work, exist_ok=True)
@@ -4006,11 +4044,16 @@ async def encinfo_cmd(_, m):
     try:
         info, partial = {}, True
         try:
-            with open(path, "wb") as f:
-                async for chunk in app.stream_media(rep, limit=ENC_HEAD_MB):
-                    f.write(chunk)
+            if url:
+                size = await encinfo_fetch_url(url, path)
+            else:
+                with open(path, "wb") as f:
+                    async for chunk in app.stream_media(rep, limit=ENC_HEAD_MB):
+                        f.write(chunk)
         except Exception as e:  # noqa: BLE001
             log.warning("encinfo: head read failed: %r", e)
+            if url:
+                return await edit(wait, f"❌ Could not read the link: <code>{html.escape(str(e)[:200])}</code>")
             partial = False
         for attempt in (0, 1):
             if os.path.exists(path) and os.path.getsize(path) > 0:
@@ -4022,6 +4065,13 @@ async def encinfo_cmd(_, m):
             got_dur = float((info.get("format") or {}).get("duration") or 0) > 0 or getattr(media, "duration", 0)
             if (info.get("streams") and got_dur) or attempt or size > 1_500_000_000:
                 break
+            if url:  # moov / cues at the end: let ffprobe seek on the link itself
+                rc, out, _ = await run("ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", url, timeout=180)
+                try:
+                    info = json.loads(out) if rc == 0 else info
+                except ValueError:
+                    pass
+                break
             await edit(wait, "<i>Reading the whole file (the track list is at the end of this file) ...</i>")
             await app.download_media(rep, file_name=path)
             partial = False
@@ -4032,7 +4082,7 @@ async def encinfo_cmd(_, m):
             minfo = "(mediainfo is not available)"
         summary = encinfo_summary(info, size, getattr(media, "duration", 0), minfo)
         report = (
-            f"File: {name}\nTelegram size: {size} bytes ({U.hsize(size)})\n"
+            f"File: {name}\n{'Link' if url else 'Telegram'} size: {size} bytes ({U.hsize(size)})\n"
             + ("Note: only the first part of the file was read; size/duration below may be partial.\n" if partial else "")
             + "\n=== SUMMARY ===\n" + summary + "\n\n=== MEDIAINFO ===\n" + minfo
             + "\n\n=== FFPROBE ===\n" + json.dumps(info, indent=1)

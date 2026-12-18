@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.7: /encinfo with a link
+
+`/encinfo https://site/file.mkv` (or reply to a message that contains a direct link) reads only the first 24 MB of the link (HTTP Range) and gives the same report. If the track list is at the end of the file, ffprobe reads it from the link directly.
+
 ## v1.24.6: /encinfo
 
 Reply to a video / file with `/encinfo` (`/ei`): the bot reads the first 24 MB of it (the whole file only when the track list is at the end) and sends a text file with the full encoding info: codec, profile, resolution, fps, bit depth, bitrates, audio / subtitle tracks, x264 / x265 encoder settings, plus the full mediainfo and ffprobe output.
