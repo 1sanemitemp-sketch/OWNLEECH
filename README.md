@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.6: /encinfo
+
+Reply to a video / file with `/encinfo` (`/ei`): the bot reads the first 24 MB of it (the whole file only when the track list is at the end) and sends a text file with the full encoding info: codec, profile, resolution, fps, bit depth, bitrates, audio / subtitle tracks, x264 / x265 encoder settings, plus the full mediainfo and ffprobe output.
+
 ## v1.24.5: FFmpeg / Metadata progress
 
 While `-ff` FFmpeg commands or Metadata run, the status message now shows the real percent, processed size, speed and ETA (from ffmpeg `-progress`), a `(2/5)` count for several files, and the tasks are counted under FFmpeg in /status.

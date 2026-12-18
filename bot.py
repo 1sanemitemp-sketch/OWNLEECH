@@ -2732,6 +2732,7 @@ def help_text(owner=False):
         f"{_c('ytdlleech', 'yl')}: Leech links of yt-dlp supported sites (YouTube and 1000+ more). Same args as /l.",
         f"{_c('ytdl', 'y')}: Mirror links of yt-dlp supported sites. Same args as /m.",
         f"{_c('usetting', 'us')}: User settings.",
+        f"{_c('encinfo', 'ei')}: Reply to a video / file to get its full encoding info (codec, bitrate, x264 / x265 settings, tracks).",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
         f"{_c('cancelall', 'ca')}: Cancel all your tasks.",
@@ -2757,6 +2758,7 @@ USER_COMMANDS = [
     ("ytdlleech", "Leech YouTube & yt-dlp sites • short: /yl"),
     ("ytdl", "Mirror YouTube & yt-dlp sites • short: /y"),
     ("usetting", "Open your settings • short: /us"),
+    ("encinfo", "Encoding info of a replied file • short: /ei"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
     ("cancelall", "Cancel all your tasks • short: /ca"),
@@ -3940,6 +3942,114 @@ def target_id(m):
     if not is_private(m):
         return m.chat.id
     return None
+
+
+ENC_HEAD_MB = 24  # /encinfo reads only the first part of the file (the encoder settings and the track list are there)
+
+
+def _fps(v):
+    try:
+        a, _, c = (v or "0/1").partition("/")
+        return f"{float(a) / float(c or 1):.3f}".rstrip("0").rstrip(".")
+    except (ValueError, ZeroDivisionError):
+        return "?"
+
+
+def encinfo_summary(info, size, tg_duration, minfo_text):
+    """Short readable summary of an ffprobe json (+ x264/x265 settings lines of mediainfo)."""
+    fmt = info.get("format") or {}
+    try:
+        duration = float(fmt.get("duration") or 0) or float(tg_duration or 0)
+    except ValueError:
+        duration = float(tg_duration or 0)
+    lines = [f"Size: {U.hsize(size)}" + (f" | Duration: {U.htime(duration)} | Avg: {size * 8 / duration / 1000:.0f} kb/s" if duration else "")]
+    for s in info.get("streams") or []:
+        kind, tags = s.get("codec_type"), s.get("tags") or {}
+        br = s.get("bit_rate") or tags.get("BPS") or ""
+        brs = f" {int(br) // 1000} kb/s" if str(br).isdigit() else ""
+        lang = tags.get("language", "")
+        if kind == "video" and not (s.get("disposition") or {}).get("attached_pic"):
+            bits = s.get("bits_per_raw_sample") or ("10" if "10" in str(s.get("pix_fmt")) else "8")
+            lines.append(
+                f"Video: {s.get('codec_name')} {s.get('profile', '')} {s.get('width')}x{s.get('height')} "
+                f"{_fps(s.get('avg_frame_rate'))}fps {bits}bit {s.get('pix_fmt', '')}{brs}"
+            )
+        elif kind == "audio":
+            lines.append(f"Audio: {s.get('codec_name')} {s.get('channels')}ch {lang}{brs}")
+        elif kind == "subtitle":
+            lines.append(f"Sub: {s.get('codec_name')} {lang}")
+    keep = ("Writing library", "Encoding settings", "Format profile", "Bit depth")
+    shown = set()
+    for ln in (minfo_text or "").splitlines():
+        k = ln.split(":", 1)[0].strip()
+        if k in keep and k not in shown and ":" in ln:
+            shown.add(k)
+            lines.append(f"{k}: {ln.split(':', 1)[1].strip()[:420]}")
+    return "\n".join(lines)
+
+
+@app.on_message(filters.command(cmds("encinfo", "ei")))
+async def encinfo_cmd(_, m):
+    """Reply to a video / file: full encoding info (codec, bitrate, x264 / x265 settings, tracks) as a text file."""
+    if not authorized(m):
+        return
+    rep = m.reply_to_message
+    media = rep and (rep.video or rep.document or rep.audio)
+    if not media:
+        return await reply(m, "Reply to a video / file with <code>/encinfo</code> to get its full encoding info.")
+    name = getattr(media, "file_name", None) or f"file_{rep.id}.mkv"
+    size = getattr(media, "file_size", 0) or 0
+    wait = await reply(m, "<i>Reading encoding info ...</i>")
+    work = os.path.join(C.DOWNLOAD_DIR, f"encinfo_{m.chat.id}_{m.id}")
+    os.makedirs(work, exist_ok=True)
+    path = os.path.join(work, re.sub(r"[^\w.\- ]", "_", name)[-120:])
+    try:
+        info, partial = {}, True
+        try:
+            with open(path, "wb") as f:
+                async for chunk in app.stream_media(rep, limit=ENC_HEAD_MB):
+                    f.write(chunk)
+        except Exception as e:  # noqa: BLE001
+            log.warning("encinfo: head read failed: %r", e)
+            partial = False
+        for attempt in (0, 1):
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                rc, out, _ = await run("ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", path, timeout=120)
+                try:
+                    info = json.loads(out) if rc == 0 else {}
+                except ValueError:
+                    info = {}
+            got_dur = float((info.get("format") or {}).get("duration") or 0) > 0 or getattr(media, "duration", 0)
+            if (info.get("streams") and got_dur) or attempt or size > 1_500_000_000:
+                break
+            await edit(wait, "<i>Reading the whole file (the track list is at the end of this file) ...</i>")
+            await app.download_media(rep, file_name=path)
+            partial = False
+        if not info.get("streams"):
+            return await edit(wait, "❌ Could not read the media info of this file.")
+        rc, minfo, _ = await run("mediainfo", path, timeout=120)
+        if rc != 0:
+            minfo = "(mediainfo is not available)"
+        summary = encinfo_summary(info, size, getattr(media, "duration", 0), minfo)
+        report = (
+            f"File: {name}\nTelegram size: {size} bytes ({U.hsize(size)})\n"
+            + ("Note: only the first part of the file was read; size/duration below may be partial.\n" if partial else "")
+            + "\n=== SUMMARY ===\n" + summary + "\n\n=== MEDIAINFO ===\n" + minfo
+            + "\n\n=== FFPROBE ===\n" + json.dumps(info, indent=1)
+        )
+        out_path = os.path.join(work, "encinfo.txt")
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(report)
+        await app.send_document(
+            m.chat.id, out_path, caption=f"<b>{html.escape(name[:120])}</b>\n<pre>{html.escape(summary[:850])}</pre>",
+            file_name=re.sub(r"[^\w.\- ]", "_", os.path.splitext(name)[0])[:80] + "_encinfo.txt", **reply_kwargs(m.id),
+        )
+        await wait.delete()
+    except Exception as e:  # noqa: BLE001
+        log.warning("encinfo failed: %r", e)
+        await edit(wait, f"❌ Failed: <code>{html.escape(str(e)[:300])}</code>")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 @app.on_message(filters.command(cmds("log")))
