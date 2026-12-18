@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.5: FFmpeg / Metadata progress
+
+While `-ff` FFmpeg commands or Metadata run, the status message now shows the real percent, processed size, speed and ETA (from ffmpeg `-progress`), a `(2/5)` count for several files, and the tasks are counted under FFmpeg in /status.
+
 ## v1.24.4: FFmpeg Cmds menu
 
 The long FFmpeg guide shows only after tapping Set (the menu itself is short), time limit 60 s like WZML-X. Commands may end with extra options like `-y -del` after the output (WZML-X style).

@@ -460,7 +460,7 @@ def engine_label(t):
         return f"{t.extractor} v{VERSIONS.get(t.extractor, 'N/A')}"
     if st.startswith("Archive"):
         return f"7z v{VERSIONS.get('7z', 'N/A')}"
-    if st.startswith(("Metadata", "Split")):
+    if st.startswith(("Metadata", "Split", "FFmpeg")):
         return f"ffmpeg v{VERSIONS.get('ffmpeg', 'N/A')}"
     if t.mode != "leech" and st.startswith("Upload"):
         return {"gd": "Google Drive API", "rc": f"RClone v{VERSIONS.get('rclone', 'N/A')}"}.get(t.mode, "Uphoster")
@@ -555,7 +555,7 @@ def status_view(chat_id, page):
         return None
     key = VIEW.get(chat_id, "ALL")
     want = FILTERS[key]
-    shown = [t for t in ts if key == "ALL" or t.status.startswith(want)]
+    shown = [t for t in ts if key == "ALL" or t.status.startswith(("Metadata", "FFmpeg") if want == "Metadata" else want)]
     per = C.TASKS_PER_PAGE
     pages = max(1, math.ceil(len(shown) / per))
     page = page % pages  # << and >> wrap around like WZML-X
@@ -587,7 +587,7 @@ def overview_text(chat_id):
         "㊂ <b>Tasks Overview</b> :\n\n"
         f"┎ <b>Download:</b> {n('Download')} | <b>Upload:</b> {n('Upload')}\n"
         f"┠ <b>Archive:</b> {n('Archive')} | <b>Extract:</b> {n('Extract')}\n"
-        f"┠ <b>Split:</b> {n('Split')} | <b>FFmpeg:</b> {n('Metadata', 'Screenshot')}\n"
+        f"┠ <b>Split:</b> {n('Split')} | <b>FFmpeg:</b> {n('Metadata', 'FFmpeg', 'Screenshot')}\n"
         f"┞ <b>Tasks:</b> {len(ts)} | <b>Avail:</b> {avail}\n"
         "│\n"
         f"┟ <b>Total Download Speed:</b> {U.hsize(dl)}/s\n"
@@ -1507,15 +1507,66 @@ async def chapter_count(path):
     return len([x for x in out.splitlines() if x.strip()]) if rc == 0 else 0
 
 
+async def run_ffmpeg_progress(t, args, cwd=None, timeout=7200, duration=0, size=0):
+    """Run ffmpeg and keep the status message alive: percent, speed and ETA come from ffmpeg's -progress output.
+
+    t.total / t.done are the bytes of the SOURCE file that were processed so far (done = size * out_time / duration).
+    Returns (returncode, stderr tail).
+    """
+    p = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd, preexec_fn=low_priority,
+    )
+    t.total, t.done, t.speed = size, 0, 0
+    err_buf = []
+
+    async def read_err():
+        while True:
+            chunk = await p.stderr.read(4096)
+            if not chunk:
+                break
+            err_buf.append(chunk.decode(errors="ignore"))
+            del err_buf[:-20]
+
+    async def read_out():
+        last_t, last_d = time.time(), 0
+        while True:
+            line = await p.stdout.readline()
+            if not line:
+                break
+            k, _, v = line.decode(errors="ignore").strip().partition("=")
+            if k in ("out_time_us", "out_time_ms") and v.lstrip("-").isdigit() and duration and size:
+                done = min(size * (int(v) / 1_000_000) / duration, size * 0.999)
+                now = time.time()
+                if done > t.done:
+                    if now - last_t >= 1:
+                        inst = (done - last_d) / (now - last_t)
+                        t.speed = inst if not t.speed else t.speed * 0.7 + inst * 0.3
+                        last_t, last_d = now, done
+                    t.done = done
+
+    try:
+        await asyncio.wait_for(asyncio.gather(read_out(), read_err(), p.wait()), timeout)
+    except asyncio.TimeoutError:
+        p.kill()
+        log.warning("ffmpeg timed out after %ss and was killed", timeout)
+        return -9, "", "timed out"
+    except asyncio.CancelledError:
+        p.kill()
+        raise
+    if p.returncode == 0:
+        t.done = t.total
+    return p.returncode, "".join(err_buf)[-500:]
+
+
 async def apply_metadata(t, files, s):
     """Leech Metadata: write the user's metadata with an ffmpeg stream copy (no re-encode). Never fails the task."""
     if not (s["rmeta"] or any(s[k] for k in S.META_KEYS)):
         return files
-    for f in files:
+    todo = [x for x in files if U.media_kind(x) in ("video", "audio")]
+    for k, f in enumerate(todo, 1):
         if t.cancel:
             raise Cancelled
-        if U.media_kind(f) not in ("video", "audio"):
-            continue
         name = os.path.basename(f)
         if s["rmeta"]:  # like WZML-X "title=": titles are cleared, languages / chapters stay
             n_ch = await chapter_count(f)
@@ -1530,10 +1581,14 @@ async def apply_metadata(t, files, s):
             )
         if not args:
             continue
-        t.status, t.name = "Metadata", name
+        t.status, t.name = ("Metadata" if len(todo) == 1 else f"Metadata ({k}/{len(todo)})"), name
         base, ext = os.path.splitext(f)
         tmp = f"{base}.meta{ext}"
-        rc, _, err = await run("ffmpeg", "-y", "-i", f, "-map", "0", "-c", "copy", *args, tmp)
+        info = await R.probe_info(f)
+        rc, err = await run_ffmpeg_progress(
+            t, ["-i", f, "-map", "0", "-c", "copy", *args, tmp], timeout=1800,
+            duration=info.get("duration", 0), size=os.path.getsize(f),
+        )
         if rc == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0:
             os.replace(tmp, f)
         else:
@@ -2411,15 +2466,18 @@ async def run_ffmpeg(t, files):
             want = "all"
         else:
             want = os.path.splitext(spec)[1]
-        for f in list_files(t.dir):  # a snapshot: the outputs of this command are not processed again by it
-            if t.cancel:
-                raise Cancelled
+        todo = []  # a snapshot: the outputs of this command are not processed again by it
+        for f in list_files(t.dir):
             kind = U.media_kind(f)
-            if kind not in ("video", "audio"):
-                continue
-            if want in ("video", "audio") and kind != want:
+            if kind not in ("video", "audio") or (want in ("video", "audio") and kind != want):
                 continue
             if want not in ("all", "video", "audio") and not f.lower().endswith(want):
+                continue
+            todo.append(f)
+        for k, f in enumerate(todo, 1):
+            if t.cancel:
+                raise Cancelled
+            if not os.path.exists(f):
                 continue
             d = os.path.dirname(f)
             base, fext = os.path.splitext(os.path.basename(f))
@@ -2442,8 +2500,11 @@ async def run_ffmpeg(t, files):
                 outs.append(out)
             if not outs:
                 continue
-            t.status, t.name = "FFmpeg", os.path.basename(f)
-            rc, _, err = await run("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args, cwd=d, timeout=C.FFMPEG_TIMEOUT)
+            t.status, t.name = ("FFmpeg" if len(todo) == 1 else f"FFmpeg ({k}/{len(todo)})"), os.path.basename(f)
+            info = await R.probe_info(f)
+            rc, err = await run_ffmpeg_progress(
+                t, args, cwd=d, timeout=C.FFMPEG_TIMEOUT, duration=info.get("duration", 0), size=os.path.getsize(f)
+            )
             if t.cancel:
                 raise Cancelled
             if rc != 0 or not all(os.path.exists(o) and os.path.getsize(o) > 0 for o in outs):
