@@ -2762,6 +2762,8 @@ def help_text(owner=False):
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
         f"{_c('forcestart', 'fs')} [id]: Force start a queued upload now (<code>/fs{SUF}_ID</code> works too). "
         "Add <code>-f</code> to a leech / mirror to skip the queue.",
+        f"{_c('get', 'gc')}: Copy a sharer.pw or Google Drive link straight into your rclone Drive (server side). "
+        "Optional <code>remote:path</code> after the link.",
         f"{_c('cancelall', 'ca')}: Cancel all your tasks.",
         f"{_c('stats', 'st')}: Show stats of the machine where the bot is hosted in.",
         f"/ping{SUF}: Check how long it takes to Ping the Bot.",
@@ -2789,6 +2791,7 @@ USER_COMMANDS = [
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
     ("forcestart", "Force start a queued upload • short: /fs"),
+    ("get", "Copy a sharer.pw / Drive link to your Drive • short: /gc"),
     ("cancelall", "Cancel all your tasks • short: /ca"),
     ("stats", "Bot & server stats • short: /st"),
     ("ping", "Check bot response time"),
@@ -3880,6 +3883,120 @@ async def cancel_cmd(_, m):
         return await cancel_reply(m, await do_cancel(uid, mine[0].id))
     lines = "\n".join(f"/c{SUF}_{t.id} — <code>{html.escape(t.name or t.link)}</code>" for t in mine)
     await reply(m, "You have several tasks. Tap the one to cancel:\n\n" + lines)
+
+
+# ------------------------------------------------------------------ /get: sharer.pw / Drive link -> your own Drive (rclone, server side)
+SHARER_HOSTS = ("sharer.pw", "sharer.one")
+
+
+async def sharer_resolve(url):
+    """sharer.pw page -> (Google Drive link, file name). Same steps as the page's own 'Download' button (WZML-X sharer_scraper)."""
+    ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+    to = aiohttp.ClientTimeout(total=45)
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), headers=ua, timeout=to) as ss:
+        async with ss.get(url, allow_redirects=True) as r:
+            page = await r.text()
+            final = str(r.url)
+        key = re.findall(r'"key",\s+"(.*?)"', page)
+        if not key:
+            raise RuntimeError("Key not found on the page (link dead, or the site changed).")
+        if not re.search(r"""id=["']drc["']""", page):
+            raise RuntimeError("This link has no direct download button.")
+        nm = re.search(r"File Name\s*</[^>]+>\s*<[^>]+>\s*:?\s*</[^>]+>\s*<[^>]+>\s*([^<]+)<", page, re.S) \
+            or re.search(r"<title>\s*([^<]+?)\s*(?:\||-|</title>)", page)
+        name = html.unescape(nm.group(1)).strip() if nm else ""
+        host = urllib.parse.urlparse(final).hostname or ""
+        b = secrets.token_hex(8)
+        data = (
+            f'------WebKitFormBoundary{b}\r\nContent-Disposition: form-data; name="action"\r\n\r\ndirect\r\n'
+            f'------WebKitFormBoundary{b}\r\nContent-Disposition: form-data; name="key"\r\n\r\n{key[0]}\r\n'
+            f'------WebKitFormBoundary{b}\r\nContent-Disposition: form-data; name="action_token"\r\n\r\n\r\n'
+            f"------WebKitFormBoundary{b}--\r\n"
+        )
+        hd = {"Content-Type": f"multipart/form-data; boundary=----WebKitFormBoundary{b}", "x-token": host}
+        async with ss.post(final, data=data.encode(), headers=hd) as r:
+            try:
+                js = await r.json(content_type=None)
+            except Exception:  # noqa: BLE001
+                raise RuntimeError("The site did not answer with a Drive link. Try the link in your browser.")
+        nxt = (js or {}).get("url")
+        if not nxt:
+            raise RuntimeError("Drive link not found. Try the link in your browser.")
+        if G.parse_link(nxt)[0]:
+            return nxt, name
+        async with ss.get(nxt) as r:
+            page = await r.text()
+        for href in re.findall(r'<a[^>]+class="[^"]*btn[^"]*"[^>]+href="([^"]+)"', page):
+            if G.parse_link(html.unescape(href))[0]:
+                return html.unescape(href), name
+    raise RuntimeError("Drive link not found. Try the link in your browser.")
+
+
+async def drive_clone(conf, remote, fid, dest):
+    """Server-side copy of a Drive file / folder id into dest ('remote:path'). Nothing is downloaded to the bot."""
+    rc, _, _ = await RC._run(conf, "lsjson", "--max-depth", "1", f"{remote},root_folder_id={fid}:")
+    if rc == 0:  # a folder
+        rc, _, err = await RC._run(
+            conf, "copy", f"{remote},root_folder_id={fid}:", dest.rstrip("/") + "/folder_" + fid[:6],
+            "--drive-server-side-across-configs", "--transfers", "4", timeout=7200,
+        )
+    else:
+        rc, _, err = await RC._run(conf, "backend", "copyid", f"{remote}:", fid, dest.rstrip("/") + "/", timeout=7200)
+    if rc != 0:
+        raise RuntimeError(RC._err(err))
+
+
+@app.on_message(filters.command(cmds("get", "gc")))
+async def get_cmd(_, m):
+    if not m.from_user or not authorized(m):
+        return
+    uid = m.from_user.id
+    args = (m.text or "").split()[1:]
+    link = next((a for a in args if a.lower().startswith("http")), "")
+    if not link and m.reply_to_message:
+        mt = re.search(r"https?://\S+", m.reply_to_message.text or m.reply_to_message.caption or "")
+        link = mt.group(0) if mt else ""
+    if not link:
+        return await reply(
+            m,
+            f"<b>Get to your Drive</b>\n\n/get{SUF} link\n/get{SUF} link remote:path\n\n"
+            "Link: a <code>sharer.pw</code> link or a Google Drive link. The file is copied straight into your "
+            "rclone Drive (server side, nothing is downloaded to the bot). Destination: the optional "
+            "<code>remote:path</code>, else your /us → Mirror Settings → RClone Path.",
+        )
+    rest = [a for a in args if a != link]
+    path = rest[0] if rest else S.get(uid)["rcpath"]
+    if not RC.available():
+        return await reply(m, "❌ rclone is not installed in this bot image.")
+    ref = RC.split_ref(path or "")
+    if not ref:
+        return await reply(m, "❌ No RClone path.\nSet it in /us → Mirror Settings → RClone Path (like <code>gdrive:Movies</code>) or use <code>/get link gdrive:Movies</code>.")
+    mrcc, remote, sub = ref
+    conf = S.rclone_conf(uid, remote, mrcc)
+    if not conf or remote not in RC.remotes(conf):
+        return await reply(m, f"❌ RClone remote <code>{html.escape(remote)}</code> was not found. Send your rclone.conf in /us → Mirror Settings → RClone.")
+    msg = await reply(m, "⏳ Getting the Drive link ...")
+    name = ""
+    try:
+        host = (urllib.parse.urlparse(link).hostname or "").lower()
+        if any(host == h or host.endswith("." + h) for h in SHARER_HOSTS):
+            glink, name = await sharer_resolve(link)
+        else:
+            glink = link
+        fid, _hint = G.parse_link(glink)
+        if not fid:
+            raise RuntimeError("This is not a sharer.pw or Google Drive link.")
+        await edit(msg, "⏳ Copying to your Drive (server side) ...")
+        await drive_clone(conf, remote, fid, RC.ref_text(remote, sub))
+    except Exception as e:  # noqa: BLE001
+        log.warning("get failed: %r", e)
+        return await edit(msg, f"❌ <b>Failed</b>\n\n<code>{html.escape(str(e)[:400])}</code>")
+    await edit(
+        msg,
+        "✅ <b>Copied to your Drive</b>\n\n"
+        + (f"<code>{html.escape(name)}</code>\n\n" if name else "")
+        + f"┖ <b>Path</b> : <code>{html.escape(RC.ref_text(remote, sub))}</code>",
+    )
 
 
 async def do_force(uid, tid):

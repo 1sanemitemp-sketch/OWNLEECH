@@ -315,3 +315,7 @@ Every file you leech is uploaded as before (your PM) and a copy is sent to all y
 - `/status` shows a **Force Start** link on every queued task.
 - `-f` argument: `/l link -f` or `/m link -f` makes only that task skip the upload queue.
 - Added to /help, the `/l` and `/m` usage buttons and the bot command menu.
+
+## v1.24.11: /get (sharer.pw / Drive link -> your Drive)
+
+`/get link` (short `/gc`, suffix `/get1`...) copies a `sharer.pw` or Google Drive link straight into your own rclone Drive, server side: nothing is downloaded to the bot. The sharer.pw page is resolved to its Google Drive link the same way the page's own Download button does (WZML-X `sharer_scraper`), then `rclone backend copyid` (file) or `rclone copy` (folder) does the copy. Destination: `/get link remote:path`, else /us -> Mirror Settings -> RClone Path. The Drive remote must be a Google Drive remote.
