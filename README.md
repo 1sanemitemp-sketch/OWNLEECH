@@ -337,3 +337,7 @@ A removed / invalid sharer.pw link is now reported as "link is dead" (the site a
 ## v1.24.15: /get for the new sharer.pw pages
 
 sharer.pw changed: the page now has a Download button that posts the page token to `<page>/dl`. `/get` does that. If the site answers "sign in" (status 9), the bot says so. Optional config variable `SHARER_COOKIE` = the Cookie header of your own sharer.pw login (browser DevTools), then the bot sends it with the request. cloudscraper is not needed any more and was removed from requirements.txt.
+
+## v1.24.16: /get and the Cloudflare check
+
+sharer.pw sometimes answers the bot with a Cloudflare "Just a moment" challenge (403). The bot now tries three browser identities in turn and, when all are challenged, says so clearly. This check cannot be passed from a data-center IP; use a Google Drive link with `/get` in that case.

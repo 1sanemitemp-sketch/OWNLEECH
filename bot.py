@@ -3942,14 +3942,30 @@ def _sharer_btn_link(page):
 async def sharer_resolve(url):
     """sharer.pw page -> (Google Drive link, file name). Does what the page's Download button does:
     POST <page>/dl with the page token (new pages), or the old 'drc' key form."""
-    ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
-    hdr = {"User-Agent": ua}
-    if getattr(C, "SHARER_COOKIE", ""):  # optional: cookie header of your own sharer.pw login (Heroku config var)
-        hdr["Cookie"] = C.SHARER_COOKIE
+    uas = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
+        "Wget/1.12",
+    ]
     to = aiohttp.ClientTimeout(total=45)
-    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), headers=hdr, timeout=to) as ss:
+    for n, ua in enumerate(uas):  # Cloudflare sometimes challenges one identity and not another: try them in turn
+        hdr = {"User-Agent": ua}
+        if getattr(C, "SHARER_COOKIE", ""):  # optional: cookie header of your own sharer.pw login (Heroku config var)
+            hdr["Cookie"] = C.SHARER_COOKIE
+        ss = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), headers=hdr, timeout=to)
         async with ss.get(url, allow_redirects=True) as r:
             page, final, status = await r.text(errors="replace"), str(r.url), r.status
+        if (status == 403 or "just a moment" in page[:400].lower()) and n < len(uas) - 1:
+            await ss.close()
+            await asyncio.sleep(2)
+            continue
+        break
+    if status == 403 or "just a moment" in page[:400].lower():
+        await ss.close()
+        raise RuntimeError(
+            "sharer.pw shows a Cloudflare 'Just a moment' check to the bot server (it blocks data-center IPs). "
+            "The bot cannot pass it. Open the link in your browser, get the Google Drive link and send that Drive link to /get.")
+    async with ss:
         name = _sharer_name(page)
         tok = re.search(r"""_token\s*=\s*['"]([^'"]+)['"]""", page)
         base = re.search(r"""base_url\s*=\s*['"]([^'"]+)['"]""", page)
