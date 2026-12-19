@@ -171,7 +171,6 @@ UPSTREAM_REPO = (
 UPSTREAM_BRANCH = _str("UPSTREAM_BRANCH", "main")
 FFMPEG_TIMEOUT = _int("FFMPEG_TIMEOUT", 7200)  # seconds one -ff FFmpeg command may run on one file
 TIMEZONE = _str("TIMEZONE", "Asia/Dhaka")  # shown in the restart message
-SHARER_COOKIE = _str("SHARER_COOKIE", "")  # optional: Cookie header of your own sharer.pw login (/get)
 AUTO_UPDATE = _bool("AUTO_UPDATE", True)  # start.sh / /restart pull the newest code from UPSTREAM_REPO first
 GITHUB_TOKEN = _str("GITHUB_TOKEN")  # only for a private UPSTREAM_REPO
 

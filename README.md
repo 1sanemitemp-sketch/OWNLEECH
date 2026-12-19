@@ -316,28 +316,6 @@ Every file you leech is uploaded as before (your PM) and a copy is sent to all y
 - `-f` argument: `/l link -f` or `/m link -f` makes only that task skip the upload queue.
 - Added to /help, the `/l` and `/m` usage buttons and the bot command menu.
 
-## v1.24.11: /get (sharer.pw / Drive link -> your Drive)
+## v1.24.17
 
-`/get link` (short `/gc`, suffix `/get1`...) copies a `sharer.pw` or Google Drive link straight into your own rclone Drive, server side: nothing is downloaded to the bot. The sharer.pw page is resolved to its Google Drive link the same way the page's own Download button does (WZML-X `sharer_scraper`), then `rclone backend copyid` (file) or `rclone copy` (folder) does the copy. Destination: `/get link remote:path`, else /us -> Mirror Settings -> RClone Path. The Drive remote must be a Google Drive remote.
-
-## v1.24.12: /get fixes
-
-- No RClone Path set: the file / folder goes to the root of your first Google Drive remote.
-- The result now shows the name and a tappable Drive link (folder or file).
-- sharer.pw page without a key: the error now says what the site returned (HTTP status, Cloudflare page ...). The page is fetched with several browser identities; when `cloudscraper` is installed (added to requirements.txt, like WZML-X) it is used first to pass the Cloudflare check. **Needs `git push heroku main` once** to install it.
-
-## v1.24.13: /get debug
-
-When a sharer.pw page has no download key, the bot also sends the page it received as `sharer_page.html` so the parser can be fixed.
-
-## v1.24.14: /get dead links
-
-A removed / invalid sharer.pw link is now reported as "link is dead" (the site answers with a 404 page) and the debug page is not sent for it.
-
-## v1.24.15: /get for the new sharer.pw pages
-
-sharer.pw changed: the page now has a Download button that posts the page token to `<page>/dl`. `/get` does that. If the site answers "sign in" (status 9), the bot says so. Optional config variable `SHARER_COOKIE` = the Cookie header of your own sharer.pw login (browser DevTools), then the bot sends it with the request. cloudscraper is not needed any more and was removed from requirements.txt.
-
-## v1.24.16: /get and the Cloudflare check
-
-sharer.pw sometimes answers the bot with a Cloudflare "Just a moment" challenge (403). The bot now tries three browser identities in turn and, when all are challenged, says so clearly. This check cannot be passed from a data-center IP; use a Google Drive link with `/get` in that case.
+Removed the `/get` command and everything added for sharer.pw (cleanup, nothing else changed).
