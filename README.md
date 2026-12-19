@@ -325,3 +325,7 @@ Removed the `/get` command and everything added for sharer.pw (cleanup, nothing 
 Like WZML-X `DELETE_LINKS`: when on, your command (for example `/leech link -e`) and the message it replies to are deleted as soon as the task starts. **Off by default.**
 `DELETE_LINKS=true` in config.envx / Heroku vars, or the **Delete Links** button in `/botsettings`. A file you leech by replying to it (or sending it with the command as caption) is kept, because the download still needs it.
 In a group the bot needs the **Delete messages** admin right. Once the command is gone the bot's replies no longer quote it.
+
+## v1.24.20
+
+/botsettings: Owner Queue and Delete Links now open a small panel with **On** / **Off** buttons (like WZML-X) instead of flipping on every tap.

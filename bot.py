@@ -3186,7 +3186,7 @@ def bs_panel():
     for i in range(0, len(keys), 2):
         rows.append(
             [
-                B(limits.DEFS[k][0], f"bs|{'tog' if k in limits.TOGGLES else 'ask'}|{k}", GREEN)
+                B(limits.DEFS[k][0], f"bs|{'opt' if k in limits.TOGGLES else 'ask'}|{k}", GREEN)
                 for k in keys[i : i + 2]
             ]
         )
@@ -3213,11 +3213,21 @@ async def bs_cb(_, q):
     if p[1] == "close":
         await close_with_command(q)
         return await q.answer()
-    if p[1] == "tog" and p[2] in limits.TOGGLES:
-        limits.toggle(p[2])
-        up_poke()
-        text, rows = bs_panel()
-        await edit(q.message, text, rows)
+    if p[1] in ("opt", "set") and p[2] in limits.TOGGLES:  # On / Off buttons (like WZML-X)
+        key = p[2]
+        if p[1] == "set":
+            limits.put(key, p[3] == "1")
+            up_poke()
+        now = limits.get(key)
+        await edit(
+            q.message,
+            f"<b><u>☰ {limits.DEFS[key][0]} :</u></b>\n\n➲ <b>Current</b> : {limits.text(key)}\n\nTap On or Off.",
+            [
+                [B("✅ On" + (" •" if now else ""), f"bs|set|{key}|1", GREEN),
+                 B("❌ Off" + ("" if now else " •"), f"bs|set|{key}|0", RED)],
+                [B("⬅️ Back", "bs|go", BLUE), B("Close", "bs|close", RED)],
+            ],
+        )
         return await q.answer()
     if p[1] == "sess":
         pend = {"kind": "bs_sess", "msg": q.message, "chat": q.message.chat.id, "timeout": 120,
