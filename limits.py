@@ -26,6 +26,7 @@ DEFS = {
     "queue": ("Upload Queue", "UPLOAD_QUEUE", int, "per user"),
     "owner_queue": ("Owner Queue", "OWNER_UPLOAD_QUEUE", bool, ""),
     "msg_del": ("Task Msg Delete", "TASK_MSG_DELETE", int, "sec"),
+    "del_links": ("Delete Links", "DELETE_LINKS", bool, ""),
 }
 TOGGLES = {k for k, v in DEFS.items() if v[2] is bool}
 OFF_AT_ZERO = {"queue", "msg_del"}  # 0 means "off" (not "unlimited") for these

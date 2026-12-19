@@ -387,6 +387,7 @@ class Task:
         self.ytdl = False  # started with /ytdl or /ytdlleech: yt-dlp downloads it
         self.auth = None  # -au / -ap: (user, password) for the link
         self.headers = []  # -h: ["Key: value", ...]
+        self.cmd_gone = False  # the command message was auto deleted (replies must not quote it)
         self.force = False  # -f / /fs: skip the upload queue
         self.as_doc = None  # -doc (True) / -med (False) for this task only
         self.folder = ""  # -m: folder name, all links are downloaded into one folder
@@ -2069,7 +2070,7 @@ async def send_file(t, f, s, thumb, prog):
     tag = secrets.token_hex(3)
     primary = t.dests[0]
     in_group = lambda cid: cid == t.chat_id and not t.private  # noqa: E731
-    rk = reply_kwargs(t.cmd.id) if in_group(primary) else {}
+    rk = reply_kwargs(t.cmd.id) if in_group(primary) and not t.cmd_gone else {}
     is_video = kind == "video"
     log.info("task %s: upload starts: %r (%s)", t.id, name, hsize_(size))
     info = await R.probe_info(f) if kind in ("video", "audio") else {}
@@ -2128,7 +2129,7 @@ async def send_file(t, f, s, thumb, prog):
     spawn(log_copy("leech", sent))
     for extra in t.dests[1:]:
         try:
-            delivered.append((name, await copy_to(sent, extra, reply_kwargs(t.cmd.id) if in_group(extra) else {})))
+            delivered.append((name, await copy_to(sent, extra, reply_kwargs(t.cmd.id) if in_group(extra) and not t.cmd_gone else {})))
         except Exception as e:  # noqa: BLE001
             log.warning("copy to %s failed: %r", extra, e)
     for dump_id, dump_name in t.dumps:  # leech dump: a copy of every file goes to the user's dump chats
@@ -2328,6 +2329,19 @@ async def upload_all(t, files, s):
 
 
 # ------------------------------------------------------------------ task runner
+async def delete_links(t, m):
+    """DELETE_LINKS (like WZML-X): remove the command and the message it replies to once the task started.
+    A message that is the file being leeched is kept (it is still needed for the download)."""
+    t.cmd_gone = True
+    for target in (m, m.reply_to_message):
+        if not target or (t.link or "").startswith(f"tg://file/{target.chat.id}/{target.id}"):
+            continue
+        try:
+            await target.delete()
+        except Exception:  # noqa: BLE001 - no delete right in the group, or already gone
+            pass
+
+
 async def notify(t, text, rows=None):
     try:
         return await reply(t.cmd, text, rows)
@@ -3164,7 +3178,8 @@ def bs_panel():
         sym = "┌" if i == 0 else ("└" if i == len(keys) - 1 else "├")
         lines.append(f"{sym} <b>{limits.DEFS[k][0]}</b> : {limits.text(k)}")
     lines.append(
-        "\n<i>0 = unlimited (Upload Queue / Task Msg Delete: 0 = off). The owner is never limited, "
+        "\n<i>0 = unlimited (Upload Queue / Task Msg Delete: 0 = off). "
+        "Delete Links removes your command as soon as the task starts. The owner is never limited, "
         "but the upload queue also applies to the owner unless Owner Queue is off. Changes apply instantly.</i>"
     )
     rows = []
@@ -3226,7 +3241,8 @@ async def bs_cb(_, q):
         await edit(
             q.message,
             f"<b><u>☰ {label} :</u></b>\n\n➲ <b>Current</b> : {limits.text(key)}\n\n"
-            + ("Send a number (<code>0</code> = off).\n" if key in limits.OFF_AT_ZERO else "Send a number (<code>0</code> = unlimited).\n")
+            + ("Send a number (<code>0</code> = off).\n" if key in limits.OFF_AT_ZERO else
+               "Send a number (<code>0</code> = unlimited).\n")
             + "<b>Timeout:</b> <code>60 sec</code>",
             [[B("Stop Change", "bs|go", RED)], [B("Close", "bs|close", RED)]],
         )
@@ -3742,6 +3758,8 @@ async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=Fals
             f" ┗ <b>Link:</b> {shown}",
         )
     )
+    if limits.get("del_links"):
+        spawn(delete_links(t, m))
     t.job = spawn(run_task(t))
     await ensure_status(m.chat.id, m)
     return True

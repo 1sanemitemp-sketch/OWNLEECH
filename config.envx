@@ -84,6 +84,8 @@ UPLOAD_QUEUE=1
 OWNER_UPLOAD_QUEUE=true
 # Seconds until the "Task Started" PM is deleted (0 = keep)
 TASK_MSG_DELETE=20
+# Delete the command (like /leech link -e) as soon as the task starts. true = on, false = off
+DELETE_LINKS=false
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━  SPEED  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━

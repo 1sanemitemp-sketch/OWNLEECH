@@ -124,6 +124,7 @@ UPLOAD_QUEUE = _int("UPLOAD_QUEUE", 1)
 OWNER_UPLOAD_QUEUE = _bool("OWNER_UPLOAD_QUEUE", True)  # False = the owner is never queued
 # The "Task Started" PM is deleted after this many seconds (0 = keep it).
 TASK_MSG_DELETE = _int("TASK_MSG_DELETE", 20)
+DELETE_LINKS = _bool("DELETE_LINKS", False)  # like WZML-X: delete the command (and the message it replies to) when the task starts
 EXTRACT_NICE = max(0, min(_int("EXTRACT_NICE", 10), 19))  # 0 = off; only gives CPU to the bot when it asks for it, the extraction is not slower otherwise
 UPLOAD_STALL = max(0, _int("UPLOAD_STALL", 600))  # seconds without any uploaded byte before a task is stopped (0 = off)
 UPLOAD_PARALLEL = max(1, _int("UPLOAD_PARALLEL", 1))  # files of one task uploaded at the same time

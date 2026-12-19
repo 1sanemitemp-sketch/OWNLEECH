@@ -319,3 +319,9 @@ Every file you leech is uploaded as before (your PM) and a copy is sent to all y
 ## v1.24.17
 
 Removed the `/get` command and everything added for sharer.pw (cleanup, nothing else changed).
+
+## v1.24.19: Delete Links (replaces the v1.24.18 Auto Delete Cmd)
+
+Like WZML-X `DELETE_LINKS`: when on, your command (for example `/leech link -e`) and the message it replies to are deleted as soon as the task starts. **Off by default.**
+`DELETE_LINKS=true` in config.envx / Heroku vars, or the **Delete Links** button in `/botsettings`. A file you leech by replying to it (or sending it with the command as caption) is kept, because the download still needs it.
+In a group the bot needs the **Delete messages** admin right. Once the command is gone the bot's replies no longer quote it.
