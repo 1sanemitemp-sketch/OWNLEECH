@@ -325,3 +325,7 @@ Every file you leech is uploaded as before (your PM) and a copy is sent to all y
 - No RClone Path set: the file / folder goes to the root of your first Google Drive remote.
 - The result now shows the name and a tappable Drive link (folder or file).
 - sharer.pw page without a key: the error now says what the site returned (HTTP status, Cloudflare page ...). The page is fetched with several browser identities; when `cloudscraper` is installed (added to requirements.txt, like WZML-X) it is used first to pass the Cloudflare check. **Needs `git push heroku main` once** to install it.
+
+## v1.24.13: /get debug
+
+When a sharer.pw page has no download key, the bot also sends the page it received as `sharer_page.html` so the parser can be fixed.

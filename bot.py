@@ -3889,6 +3889,14 @@ async def cancel_cmd(_, m):
 SHARER_HOSTS = ("sharer.pw", "sharer.one")
 
 
+class SharerPageError(RuntimeError):
+    """The sharer page had no key: keeps the page so it can be sent for debugging."""
+
+    def __init__(self, msg, page=""):
+        super().__init__(msg)
+        self.page = page
+
+
 def _sharer_key(page):
     for pat in (r'"key",\s*"(.*?)"', r"'key',\s*'(.*?)'", r'name=["\']key["\'][^>]*value=["\'](.*?)["\']',
                 r'["\']key["\']\s*:\s*["\'](.*?)["\']'):
@@ -3902,7 +3910,7 @@ def _sharer_why(status, page):
     """One line saying what the site returned (shown to the user when the page has no key)."""
     low = page.lower()
     why = "Cloudflare challenge page" if ("just a moment" in low or "cf-chl" in low or "attention required" in low) else \
-        "login / captcha page" if ("captcha" in low or "login" in low[:3000]) else "unknown page"
+        "captcha page" if "captcha" in low else "page without the download key"
     ti = re.search(r"<title>\s*([^<]{0,80})", page, re.I)
     return f"HTTP {status}, {len(page)} bytes, {why}" + (f", title: {ti.group(1).strip()}" if ti else "")
 
@@ -3938,7 +3946,7 @@ def _sharer_sync(url):
     final, page = r.url, r.text
     key = _sharer_key(page)
     if not key:
-        raise RuntimeError("Key not found: " + _sharer_why(r.status_code, page))
+        raise SharerPageError("Key not found: " + _sharer_why(r.status_code, page), page)
     if not re.search(r"""id=["']drc["']""", page):
         raise RuntimeError("This link has no direct download button.")
     name = _sharer_name(page)
@@ -3969,7 +3977,7 @@ async def sharer_resolve(url):
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
         "Wget/1.12",
     ]
-    why = ""
+    why, last_page = "", ""
     for ua in uas:
         to = aiohttp.ClientTimeout(total=45)
         async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), headers={"User-Agent": ua}, timeout=to) as ss:
@@ -3977,7 +3985,7 @@ async def sharer_resolve(url):
                 page, final, status = await r.text(errors="replace"), str(r.url), r.status
             key = _sharer_key(page)
             if not key:
-                why = _sharer_why(status, page)
+                why, last_page = _sharer_why(status, page), page
                 log.warning("sharer page without key (%s): %s", ua[:20], page[:300].replace("\n", " "))
                 continue
             if not re.search(r"""id=["']drc["']""", page):
@@ -4001,7 +4009,7 @@ async def sharer_resolve(url):
             if link:
                 return link, name
             raise RuntimeError("Drive link not found. Try the link in your browser.")
-    raise RuntimeError("Key not found: " + why)
+    raise SharerPageError("Key not found: " + why, last_page)
 
 
 async def _ids(conf, ref):
@@ -4085,6 +4093,13 @@ async def get_cmd(_, m):
         got = await drive_clone(conf, remote, fid, sub)
     except Exception as e:  # noqa: BLE001
         log.warning("get failed: %r", e)
+        if getattr(e, "page", None):  # debug: the page the site returned (public HTML)
+            try:
+                f = io.BytesIO(e.page.encode("utf-8", "replace"))
+                f.name = "sharer_page.html"
+                await app.send_document(m.chat.id, f, caption="Page returned by the site (for debugging)")
+            except Exception:  # noqa: BLE001
+                pass
         return await edit(msg, f"❌ <b>Failed</b>\n\n<code>{html.escape(str(e)[:500])}</code>")
     where = RC.ref_text(remote, sub)
     if not got:  # copied, but nothing new showed up (the same file was already there)
