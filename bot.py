@@ -387,6 +387,7 @@ class Task:
         self.ytdl = False  # started with /ytdl or /ytdlleech: yt-dlp downloads it
         self.auth = None  # -au / -ap: (user, password) for the link
         self.headers = []  # -h: ["Key: value", ...]
+        self.src_msgs = []  # source file messages to delete once downloaded (Delete Links)
         self.cmd_gone = False  # the command message was auto deleted (replies must not quote it)
         self.force = False  # -f / /fs: skip the upload queue
         self.as_doc = None  # -doc (True) / -med (False) for this task only
@@ -2331,10 +2332,13 @@ async def upload_all(t, files, s):
 # ------------------------------------------------------------------ task runner
 async def delete_links(t, m):
     """DELETE_LINKS (like WZML-X): remove the command and the message it replies to once the task started.
-    A message that is the file being leeched is kept (it is still needed for the download)."""
+    A message that is the file being leeched is removed as soon as the bot has downloaded it."""
     t.cmd_gone = True
     for target in (m, m.reply_to_message):
-        if not target or (t.link or "").startswith(f"tg://file/{target.chat.id}/{target.id}"):
+        if not target:
+            continue
+        if (t.link or "").startswith(f"tg://file/{target.chat.id}/{target.id}"):
+            t.src_msgs.append(target)  # the file being leeched: deleted as soon as the bot has downloaded it
             continue
         try:
             await target.delete()
@@ -2342,14 +2346,25 @@ async def delete_links(t, m):
             pass
 
 
-async def notify(t, text, rows=None):
+def sched_delete(msg):
+    """Auto Delete Files: remove a message of a group / channel a few seconds after the task ended."""
+    delay = limits.get("file_del")
+    if delay and msg is not None and msg.chat.type != enums.ChatType.PRIVATE:
+        spawn(auto_delete(msg, delay))
+
+
+async def notify(t, text, rows=None, auto=False):
     try:
-        return await reply(t.cmd, text, rows)
+        res = await reply(t.cmd, text, rows)
     except Exception:  # noqa: BLE001 - command message may have been deleted
         try:
-            return await send(app, t.chat_id, text, rows)
+            res = await send(app, t.chat_id, text, rows)
         except Exception as e:  # noqa: BLE001
             log.warning("could not send final message: %r", e)
+            return None
+    if auto:
+        sched_delete(res)
+    return res
 
 
 def where_text(t):
@@ -2396,7 +2411,9 @@ async def finish_ok(t, files, delivered):
     rows = None
     if not t.private and "PM" in where and BOT_USERNAME:
         rows = [[B("📥 Open Bot PM", url=f"https://t.me/{BOT_USERNAME}", style=GREEN)]]
-    await notify(t, text, rows)
+    await notify(t, text, rows, auto=True)
+    for _n, msg in delivered:  # the leeched files in the group
+        sched_delete(msg)
 
 
 def stop_block(t, title, reason):
@@ -2578,6 +2595,12 @@ async def run_task(t):
         files = list_files(t.dir)
         if not files:
             raise RuntimeError("Nothing was downloaded")
+        for src in t.src_msgs:  # Delete Links: the file is in the bot's storage now, remove it from the chat
+            try:
+                await src.delete()
+            except Exception:  # noqa: BLE001
+                pass
+        t.src_msgs = []
         over_limit(t, sum(os.path.getsize(f) for f in files), "leech")
         if not t.name:
             t.name = os.path.basename(files[0])
@@ -2610,17 +2633,17 @@ async def run_task(t):
         await finish_ok(t, files, delivered)
     except (Cancelled, asyncio.CancelledError):
         why = f"Upload stalled: no data moved for {C.UPLOAD_STALL // 60} minutes. Send it again." if getattr(t, "stalled", False) else "Task cancelled by user"
-        await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", why))
+        await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", why), auto=True)
     except Exception as e:  # noqa: BLE001
         if t.cancel:
-            await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"))
+            await notify(t, stop_block(t, f"{stage_word(t)} Stopped!", "Task cancelled by user"), auto=True)
         else:
             if not isinstance(e, LimitError):
                 log.exception("task failed")
             why = str(e)
             if "No space left" in why or getattr(e, "errno", None) == 28:
                 why = "The disk is full. Other tasks are using it: try again when they finish."
-            await notify(t, stop_block(t, f"{stage_word(t)} Failed!", why[:500]))
+            await notify(t, stop_block(t, f"{stage_word(t)} Failed!", why[:500]), auto=True)
     finally:
         t.finished = True
         up_release(t)
@@ -3178,7 +3201,7 @@ def bs_panel():
         sym = "┌" if i == 0 else ("└" if i == len(keys) - 1 else "├")
         lines.append(f"{sym} <b>{limits.DEFS[k][0]}</b> : {limits.text(k)}")
     lines.append(
-        "\n<i>0 = unlimited (Upload Queue / Task Msg Delete: 0 = off). "
+        "\n<i>0 = unlimited (Upload Queue / Task Msg Delete / Auto Delete Files: 0 = off). "
         "Delete Links removes your command as soon as the task starts. The owner is never limited, "
         "but the upload queue also applies to the owner unless Owner Queue is off. Changes apply instantly.</i>"
     )

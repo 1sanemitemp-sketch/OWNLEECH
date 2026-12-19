@@ -86,6 +86,9 @@ OWNER_UPLOAD_QUEUE=true
 TASK_MSG_DELETE=20
 # Delete the command (like /leech link -e) as soon as the task starts. true = on, false = off
 DELETE_LINKS=false
+# Seconds after a task ended until the leeched files + task messages are deleted from the GROUP (0 = keep, default)
+# Copies in your PM and dump chats stay.
+AUTO_DELETE_FILES=0
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━  SPEED  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━

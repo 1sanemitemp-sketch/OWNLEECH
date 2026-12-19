@@ -323,9 +323,17 @@ Removed the `/get` command and everything added for sharer.pw (cleanup, nothing 
 ## v1.24.19: Delete Links (replaces the v1.24.18 Auto Delete Cmd)
 
 Like WZML-X `DELETE_LINKS`: when on, your command (for example `/leech link -e`) and the message it replies to are deleted as soon as the task starts. **Off by default.**
-`DELETE_LINKS=true` in config.envx / Heroku vars, or the **Delete Links** button in `/botsettings`. A file you leech by replying to it (or sending it with the command as caption) is kept, because the download still needs it.
+`DELETE_LINKS=true` in config.envx / Heroku vars, or the **Delete Links** button in `/botsettings`. A file you leech by replying to it (or sending it with the command as caption) is deleted as soon as the bot has downloaded it into its own storage.
 In a group the bot needs the **Delete messages** admin right. Once the command is gone the bot's replies no longer quote it.
 
 ## v1.24.20
 
 /botsettings: Owner Queue and Delete Links now open a small panel with **On** / **Off** buttons (like WZML-X) instead of flipping on every tap.
+
+## v1.24.21: Auto Delete Files
+
+`AUTO_DELETE_FILES` (seconds, `0` = off, default) or **Auto Delete Files** in `/botsettings`. After a task ended (done, failed or cancelled), the leeched files and the task messages ("Leech Completed", "Failed", "Stopped") are deleted from the **group** after that many seconds. Your PM copy and the dump chats are never touched, so send the files to your PM / dump chat and nothing stays in the group. In a group the bot needs the **Delete messages** admin right.
+
+## v1.24.22
+
+Delete Links also deletes the source file message (reply / caption leech) right after the bot has downloaded it.

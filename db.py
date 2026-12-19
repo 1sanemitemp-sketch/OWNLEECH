@@ -101,7 +101,7 @@ def kv_set(key, value):
 
 
 def kv_del(key):
-    """Delete a key right now (used to drop a stored Telegram login that Telegram no longer accepts)."""
+    """Remove a kv entry at once (used by the bot session self-heal)."""
     if not ENABLED:
         return
     try:
