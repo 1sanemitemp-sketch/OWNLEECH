@@ -319,3 +319,9 @@ Every file you leech is uploaded as before (your PM) and a copy is sent to all y
 ## v1.24.11: /get (sharer.pw / Drive link -> your Drive)
 
 `/get link` (short `/gc`, suffix `/get1`...) copies a `sharer.pw` or Google Drive link straight into your own rclone Drive, server side: nothing is downloaded to the bot. The sharer.pw page is resolved to its Google Drive link the same way the page's own Download button does (WZML-X `sharer_scraper`), then `rclone backend copyid` (file) or `rclone copy` (folder) does the copy. Destination: `/get link remote:path`, else /us -> Mirror Settings -> RClone Path. The Drive remote must be a Google Drive remote.
+
+## v1.24.12: /get fixes
+
+- No RClone Path set: the file / folder goes to the root of your first Google Drive remote.
+- The result now shows the name and a tappable Drive link (folder or file).
+- sharer.pw page without a key: the error now says what the site returned (HTTP status, Cloudflare page ...). The page is fetched with several browser identities; when `cloudscraper` is installed (added to requirements.txt, like WZML-X) it is used first to pass the Cloudflare check. **Needs `git push heroku main` once** to install it.
