@@ -268,6 +268,10 @@ Telegram transfers of one account run one after another. A task that was queued 
 
 `EXTRACT_NICE` (default 10, 0 = off) sets how much the extraction yields to the bot. It does not slow the extraction down while the bot is idle.
 
+## v1.24.9: direct links answering 429 (too many requests)
+
+When a direct link answers HTTP 429 / 503 (rate limit), the download now waits and retries up to 3 times with fewer connections (4, 2, 1) instead of failing at once. The file name check sends a 1-byte Range request and never reports an error page as "This link is a web page".
+
 ## v1.24.8: self-healing bot login
 
 If Telegram answers `AUTH_KEY_DUPLICATED` / `AUTH_KEY_UNREGISTERED` for the bot login stored in MongoDB, the bot now deletes that stored login and starts again once, logging in fresh with `BOT_TOKEN`, instead of staying offline.

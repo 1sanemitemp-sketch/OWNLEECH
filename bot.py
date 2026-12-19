@@ -712,9 +712,11 @@ async def start_aria():
     raise RuntimeError("aria2 did not start")
 
 
-async def dl_aria(t, real_name=None):
+async def dl_aria(t, real_name=None, conns=None):
     t.engine = "Aria2"
     opts = {"dir": t.dir}
+    if conns:  # fewer connections after the server answered 429 (too many requests)
+        opts["max-connection-per-server"] = opts["split"] = str(conns)
     if t.auth:  # -au / -ap
         opts["http-user"], opts["http-passwd"] = t.auth
     if t.headers:  # -h
@@ -858,7 +860,11 @@ def req_headers(t):
 async def probe(link, t=None):
     """(is_direct, real file name or None). The name comes from the server, exactly as it is."""
     try:
-        async with SESSION.get(link, headers=req_headers(t), allow_redirects=True, timeout=aiohttp.ClientTimeout(total=6)) as r:
+        hdr = dict(req_headers(t) or {})
+        hdr.setdefault("Range", "bytes=0-0")  # one byte only: a signed / rate limited link is not hammered by the name check
+        async with SESSION.get(link, headers=hdr, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=6)) as r:
+            if r.status >= 400:  # 429 / 403 / 5xx pages are errors of a real file link, not "a web page"
+                return True, None
             cd = r.headers.get("Content-Disposition")
             direct = bool(cd) or not r.headers.get("Content-Type", "").lower().startswith("text/html")
             return direct, header_name(cd)
@@ -1145,7 +1151,22 @@ async def download_one(t):
         raise RuntimeError(
             f"This link is a web page, not a file. For YouTube and other video sites use /yl{SUF} (leech) or /y{SUF} (mirror)."
         )
-    await dl_aria(t, real)
+    throttled = False
+    for attempt, conns in enumerate((None, 4, 2, 1)):
+        try:
+            return await dl_aria(t, real, conns)
+        except RuntimeError as e:
+            msg = str(e)
+            hit = "429" in msg or "Too Many" in msg or "status=503" in msg or (throttled and "not found" in msg.lower())
+            if not hit or attempt == 3 or t.cancel:
+                raise
+            throttled = throttled or "not found" not in msg.lower()
+            wait = 20 * (attempt + 1)
+            log.warning("task %s: server answered %r, retrying in %ss with fewer connections", t.id, msg, wait)
+            for _ in range(wait):
+                if t.cancel:
+                    raise Cancelled
+                await asyncio.sleep(1)
 
 
 # ------------------------------------------------------------------ processing
