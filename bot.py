@@ -3939,79 +3939,68 @@ def _sharer_btn_link(page):
     return None
 
 
-def _sharer_sync(url):
-    """Same as WZML-X sharer_scraper (cloudscraper = passes the Cloudflare check). Used when cloudscraper is installed."""
-    import cloudscraper
-
-    ss = cloudscraper.create_scraper()
-    r = ss.get(url)
-    final, page = r.url, r.text
-    key = _sharer_key(page)
-    if not key:
-        raise SharerPageError("Key not found: " + _sharer_why(r.status_code, page), page)
-    if not re.search(r"""id=["']drc["']""", page):
-        raise RuntimeError("This link has no direct download button.")
-    name = _sharer_name(page)
-    b = secrets.token_hex(8)
-    hd = {"Content-Type": f"multipart/form-data; boundary=----WebKitFormBoundary{b}",
-          "x-token": urllib.parse.urlparse(final).hostname or ""}
-    js = ss.post(final, cookies=r.cookies, headers=hd, data=_sharer_body(key, b)).json()
-    nxt = (js or {}).get("url")
-    if not nxt:
-        raise RuntimeError("Drive link not found. Try the link in your browser.")
-    if G.parse_link(nxt)[0]:
-        return nxt, name
-    link = _sharer_btn_link(ss.get(nxt).text)
-    if link:
-        return link, name
-    raise RuntimeError("Drive link not found. Try the link in your browser.")
-
-
 async def sharer_resolve(url):
-    """sharer.pw page -> (Google Drive link, file name). Same steps as the page's own 'Download' button."""
-    try:
-        import cloudscraper  # noqa: F401
-        return await asyncio.to_thread(_sharer_sync, url)
-    except ImportError:
-        pass
-    uas = [
-        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-        "Wget/1.12",
-    ]
-    why, last_page = "", ""
-    for ua in uas:
-        to = aiohttp.ClientTimeout(total=45)
-        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), headers={"User-Agent": ua}, timeout=to) as ss:
-            async with ss.get(url, allow_redirects=True) as r:
-                page, final, status = await r.text(errors="replace"), str(r.url), r.status
-            key = _sharer_key(page)
-            if not key:
-                why, last_page = _sharer_why(status, page), page
-                log.warning("sharer page without key (%s): %s", ua[:20], page[:300].replace("\n", " "))
-                continue
-            if not re.search(r"""id=["']drc["']""", page):
-                raise RuntimeError("This link has no direct download button.")
-            name = _sharer_name(page)
+    """sharer.pw page -> (Google Drive link, file name). Does what the page's Download button does:
+    POST <page>/dl with the page token (new pages), or the old 'drc' key form."""
+    ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    hdr = {"User-Agent": ua}
+    if getattr(C, "SHARER_COOKIE", ""):  # optional: cookie header of your own sharer.pw login (Heroku config var)
+        hdr["Cookie"] = C.SHARER_COOKIE
+    to = aiohttp.ClientTimeout(total=45)
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), headers=hdr, timeout=to) as ss:
+        async with ss.get(url, allow_redirects=True) as r:
+            page, final, status = await r.text(errors="replace"), str(r.url), r.status
+        name = _sharer_name(page)
+        tok = re.search(r"""_token\s*=\s*['"]([^'"]+)['"]""", page)
+        base = re.search(r"""base_url\s*=\s*['"]([^'"]+)['"]""", page)
+        if tok and base:  # current page: $.post(base_url + '/dl', {_token})
+            dl = base.group(1).rstrip("/") + "/dl"
+            hd = {"X-Requested-With": "XMLHttpRequest", "Referer": final, "Accept": "application/json, */*"}
+            async with ss.post(dl, data={"_token": tok.group(1)}, headers=hd) as r:
+                try:
+                    js = await r.json(content_type=None)
+                except Exception:  # noqa: BLE001
+                    raise RuntimeError(f"The site did not answer with JSON (HTTP {r.status}).")
+            st = (js or {}).get("status")
+            if st == 9:
+                raise RuntimeError(
+                    "sharer.pw wants a sign-in for this link, so the bot cannot get the Drive link anonymously. "
+                    "Owner: set the SHARER_COOKIE variable (cookie of your own sharer.pw login) to allow it.")
+            if st not in (0, 1) or not js.get("url"):
+                raise RuntimeError("sharer.pw: " + str(js.get("message") or js)[:200])
+            nxt = js["url"]
+            for _ in range(6):  # follow redirects by hand until a Google Drive link shows up
+                if G.parse_link(nxt)[0]:
+                    return nxt, name
+                async with ss.get(nxt, allow_redirects=False) as r:
+                    loc = r.headers.get("Location")
+                    body = await r.text(errors="replace") if not loc else ""
+                if loc:
+                    nxt = urllib.parse.urljoin(nxt, loc)
+                    continue
+                link = _sharer_btn_link(body) or next(
+                    (html.unescape(h) for h in re.findall(r'href="([^"]+)"', body) if G.parse_link(html.unescape(h))[0]), None)
+                if link:
+                    return link, name
+                break
+            raise RuntimeError("The site gave a link that is not a Google Drive link: " + nxt[:120])
+        key = _sharer_key(page)  # old pages
+        if key and re.search(r"""id=["']drc["']""", page):
             b = secrets.token_hex(8)
             hd = {"Content-Type": f"multipart/form-data; boundary=----WebKitFormBoundary{b}",
                   "x-token": urllib.parse.urlparse(final).hostname or ""}
             async with ss.post(final, data=_sharer_body(key, b).encode(), headers=hd) as r:
-                try:
-                    js = await r.json(content_type=None)
-                except Exception:  # noqa: BLE001
-                    raise RuntimeError("The site did not answer with a Drive link. Try the link in your browser.")
+                js = await r.json(content_type=None)
             nxt = (js or {}).get("url")
-            if not nxt:
-                raise RuntimeError("Drive link not found. Try the link in your browser.")
-            if G.parse_link(nxt)[0]:
+            if nxt and G.parse_link(nxt)[0]:
                 return nxt, name
-            async with ss.get(nxt) as r:
-                link = _sharer_btn_link(await r.text(errors="replace"))
-            if link:
-                return link, name
+            if nxt:
+                async with ss.get(nxt) as r:
+                    link = _sharer_btn_link(await r.text(errors="replace"))
+                if link:
+                    return link, name
             raise RuntimeError("Drive link not found. Try the link in your browser.")
-    raise SharerPageError("Key not found: " + why, last_page)
+    raise SharerPageError("Download token not found: " + _sharer_why(status, page), page)
 
 
 async def _ids(conf, ref):

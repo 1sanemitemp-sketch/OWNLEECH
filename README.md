@@ -333,3 +333,7 @@ When a sharer.pw page has no download key, the bot also sends the page it receiv
 ## v1.24.14: /get dead links
 
 A removed / invalid sharer.pw link is now reported as "link is dead" (the site answers with a 404 page) and the debug page is not sent for it.
+
+## v1.24.15: /get for the new sharer.pw pages
+
+sharer.pw changed: the page now has a Download button that posts the page token to `<page>/dl`. `/get` does that. If the site answers "sign in" (status 9), the bot says so. Optional config variable `SHARER_COOKIE` = the Cookie header of your own sharer.pw login (browser DevTools), then the bot sends it with the request. cloudscraper is not needed any more and was removed from requirements.txt.

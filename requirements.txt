@@ -7,4 +7,3 @@ psutil
 pillow
 pymongo[srv]
 cryptography
-cloudscraper
