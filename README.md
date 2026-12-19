@@ -329,3 +329,7 @@ Every file you leech is uploaded as before (your PM) and a copy is sent to all y
 ## v1.24.13: /get debug
 
 When a sharer.pw page has no download key, the bot also sends the page it received as `sharer_page.html` so the parser can be fixed.
+
+## v1.24.14: /get dead links
+
+A removed / invalid sharer.pw link is now reported as "link is dead" (the site answers with a 404 page) and the debug page is not sent for it.

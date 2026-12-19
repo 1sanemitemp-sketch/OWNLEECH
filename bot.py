@@ -3909,6 +3909,8 @@ def _sharer_key(page):
 def _sharer_why(status, page):
     """One line saying what the site returned (shown to the user when the page has no key)."""
     low = page.lower()
+    if "no longer available" in low or "404 not found" in low:
+        return f"HTTP {status}, this sharer.pw link is dead (file removed / invalid link)"
     why = "Cloudflare challenge page" if ("just a moment" in low or "cf-chl" in low or "attention required" in low) else \
         "captcha page" if "captcha" in low else "page without the download key"
     ti = re.search(r"<title>\s*([^<]{0,80})", page, re.I)
@@ -4093,7 +4095,7 @@ async def get_cmd(_, m):
         got = await drive_clone(conf, remote, fid, sub)
     except Exception as e:  # noqa: BLE001
         log.warning("get failed: %r", e)
-        if getattr(e, "page", None):  # debug: the page the site returned (public HTML)
+        if getattr(e, "page", None) and "link is dead" not in str(e):  # debug: the page the site returned (public HTML)
             try:
                 f = io.BytesIO(e.page.encode("utf-8", "replace"))
                 f.name = "sharer_page.html"
