@@ -387,6 +387,7 @@ class Task:
         self.ytdl = False  # started with /ytdl or /ytdlleech: yt-dlp downloads it
         self.auth = None  # -au / -ap: (user, password) for the link
         self.headers = []  # -h: ["Key: value", ...]
+        self.force = False  # -f / /fs: skip the upload queue
         self.as_doc = None  # -doc (True) / -med (False) for this task only
         self.folder = ""  # -m: folder name, all links are downloaded into one folder
         self.items = []  # -m: [(link, tgmsg), ...]
@@ -502,7 +503,8 @@ def render(t, n=None):
         f"┠ <b>Engine</b> → <i>{engine_label(t)}</i>\n"
         f"┠ <b>In Mode</b> → <i>#{html.escape(t.engine)}</i>\n"
         f"┠ <b>Out Mode</b> → <i>#{OUT_MODE.get(t.mode, 'Leech')}</i>\n"
-        f"<b>┖ Stop</b> → <i>/c{SUF}_{t.id}</i>"
+        + (f"┠ <b>Force Start</b> → <i>/fs{SUF}_{t.id}</i>\n" if status.startswith("Queued") and not t.force else "")
+        + f"<b>┖ Stop</b> → <i>/c{SUF}_{t.id}</i>"
     )
 
 
@@ -2425,7 +2427,7 @@ async def up_wait(t):
     while True:
         lim = up_limit(t.uid)
         ahead = up_ahead(t) if lim else 0
-        if not lim or ahead < lim:
+        if t.force or not lim or ahead < lim:
             t.queue_pos = 0
             return
         if t.cancel:
@@ -2622,13 +2624,13 @@ async def run_task(t):
 
 # ------------------------------------------------------------------ command parsing
 FLAGS = {"-z", "-zip", "-e", "-n", "-t", "-pd", "-ar", "-up"}
-OPT_FLAGS = {"-i", "-b", "-m", "-au", "-ap", "-h", "-doc", "-med", "-ff"}
+OPT_FLAGS = {"-i", "-b", "-m", "-au", "-ap", "-h", "-doc", "-med", "-ff", "-f"}
 _RANGE = re.compile(r"^\d*:\d*$|^\d+$")
 
 
 def take_opts(tokens):
     """Pull the WZML-X style options (-i -b -m -au -ap -h -doc -med) out of the tokens: (opts, rest)."""
-    o = {"i": 0, "b": None, "m": "", "au": "", "ap": "", "h": [], "doc": None, "ff": ""}
+    o = {"i": 0, "b": None, "m": "", "au": "", "ap": "", "h": [], "doc": None, "ff": "", "f": False}
     rest, i = [], 0
 
     def stop(x):
@@ -2674,6 +2676,8 @@ def take_opts(tokens):
                 parts.append(tokens[i + 1])
                 i += 1
             o["ff"] = " ".join(parts)
+        elif tk == "-f":
+            o["f"] = True
         elif tk == "-doc":
             o["doc"] = True
         elif tk == "-med":
@@ -2748,7 +2752,7 @@ def help_text(owner=False):
         "<b>NOTE:</b> Try each command without any argument to see more details.\n",
         f"{_c('leech', 'l')}: Start leeching to Telegram. Args: <code>-i</code> multi, <code>-b</code> bulk, "
         "<code>-m</code> same folder, <code>-n</code> name, <code>-z</code> zip, <code>-e</code> extract, <code>-t</code> thumb, "
-        "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>, <code>-ff</code> ffmpeg.",
+        "<code>-ar</code> rename, <code>-au -ap</code> login, <code>-h</code> headers, <code>-doc -med</code>, <code>-ff</code> ffmpeg, <code>-f</code> force upload.",
         f"{_c('mirror', 'm')}: Mirror a link: <code>-up gd</code> GDrive, <code>-up rcl</code> RClone, <code>-pd</code> PixelDrain.",
         f"{_c('ytdlleech', 'yl')}: Leech links of yt-dlp supported sites (YouTube and 1000+ more). Same args as /l.",
         f"{_c('ytdl', 'y')}: Mirror links of yt-dlp supported sites. Same args as /m.",
@@ -2756,6 +2760,8 @@ def help_text(owner=False):
         f"{_c('encinfo', 'ei')}: Reply to a video / file to get its full encoding info (codec, bitrate, x264 / x265 settings, tracks).",
         f"{_c('status', 's')}: Shows a status of all the downloads.",
         f"{_c('cancel', 'c')} [id]: Cancel a task by id (<code>/c{SUF}_ID</code> works too).",
+        f"{_c('forcestart', 'fs')} [id]: Force start a queued upload now (<code>/fs{SUF}_ID</code> works too). "
+        "Add <code>-f</code> to a leech / mirror to skip the queue.",
         f"{_c('cancelall', 'ca')}: Cancel all your tasks.",
         f"{_c('stats', 'st')}: Show stats of the machine where the bot is hosted in.",
         f"/ping{SUF}: Check how long it takes to Ping the Bot.",
@@ -2782,6 +2788,7 @@ USER_COMMANDS = [
     ("encinfo", "Encoding info of a replied file • short: /ei"),
     ("status", "Live task status • short: /s"),
     ("cancel", "Cancel a task • short: /c"),
+    ("forcestart", "Force start a queued upload • short: /fs"),
     ("cancelall", "Cancel all your tasks • short: /ca"),
     ("stats", "Bot & server stats • short: /st"),
     ("ping", "Check bot response time"),
@@ -3424,6 +3431,11 @@ USAGE = {
         "• <code>mltb</code> = the file, <code>mltb.mkv</code> = only mkv, <code>mltb.video</code> = all videos, <code>mltb.audio</code> = all audios.\n"
         "• Add <code>-del</code> to a command to delete the original file after it ran."
     ),
+    "Force-Upload": (
+        "<b>Force Upload</b>: -f\n\n/cmd link -f\n"
+        "This task skips the upload queue and starts uploading as soon as it is downloaded. "
+        "For a task that is already queued tap its Force Start link in /status or use /fs."
+    ),
     "Doc/Media": (
         "<b>Upload type for this task</b>: -doc -med\n\n/cmd link -doc (send as document)\n/cmd link -med (send as media)\n"
         "Overrides /us -> Leech -> Upload type for this task only."
@@ -3689,6 +3701,7 @@ async def launch_one(m, mode, tokens, opts, tgmsg_in=None, more=None, quiet=Fals
     t.auth = (opts["au"], opts["ap"]) if opts["au"] else None
     t.headers = list(opts["h"])
     t.as_doc = opts["doc"]
+    t.force = bool(opts.get("f"))
     if opts["m"]:  # -m: every link goes into one folder and is processed (zip / extract / upload) together
         t.folder = opts["m"]
         t.items = [(link, tgmsg)]
@@ -3867,6 +3880,46 @@ async def cancel_cmd(_, m):
         return await cancel_reply(m, await do_cancel(uid, mine[0].id))
     lines = "\n".join(f"/c{SUF}_{t.id} — <code>{html.escape(t.name or t.link)}</code>" for t in mine)
     await reply(m, "You have several tasks. Tap the one to cancel:\n\n" + lines)
+
+
+async def do_force(uid, tid):
+    t = TASKS.get(tid)
+    if not t:
+        return "Task not found (maybe it already finished)."
+    if uid not in (t.uid, C.OWNER_ID):
+        return "This is not your task!"
+    if not t.status.startswith("Queued"):
+        return "This task is not queued."
+    t.force = True
+    return None
+
+
+def queued_of(uid):
+    return [t for t in TASKS.values() if (uid == C.OWNER_ID or t.uid == uid) and t.status.startswith("Queued")]
+
+
+@app.on_message(filters.command(cmds("forcestart", "fs")))
+async def force_cmd(_, m):
+    if not m.from_user or not authorized(m):
+        return
+    uid = m.from_user.id
+    args = (m.text or "").split()[1:]
+    if args:
+        return await cancel_reply(m, await do_force(uid, args[0].lstrip("_")))
+    q = queued_of(uid)
+    if not q:
+        return await reply(m, "You have no queued tasks.")
+    if len(q) == 1:
+        return await cancel_reply(m, await do_force(uid, q[0].id))
+    lines = "\n".join(f"/fs{SUF}_{t.id} — <code>{html.escape(t.name or t.link)}</code>" for t in q)
+    await reply(m, "You have several queued tasks. Tap the one to force start:\n\n" + lines)
+
+
+@app.on_message(filters.regex(rf"^/(?:forcestart|fs){SUF}_(\w+)"))
+async def force_msg(_, m):
+    if not m.from_user or not authorized(m):
+        return
+    await cancel_reply(m, await do_force(m.from_user.id, m.matches[0].group(1)))
 
 
 @app.on_message(filters.regex(rf"^/(?:cancel|c){SUF}_(\w+)"))

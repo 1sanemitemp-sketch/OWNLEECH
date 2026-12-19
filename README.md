@@ -308,3 +308,10 @@ With `/us` -> Send As Media, a video bigger than the split limit is now cut with
 
 `/us` -> Leech Settings -> **Leech Dump**. Send the chat ID (`-1001234567890`) or `@username` of your channel / group (one per line for several, up to 5). The bot must already be an **admin** there. The chat name is read automatically and shown in the list; each chat has its own "Remove" button.
 Every file you leech is uploaded as before (your PM) and a copy is sent to all your dump chats. The "Leech Completed" message lists the dump chats, and warns when a copy could not be delivered.
+
+## v1.24.10: Force Start
+
+- `/forcestart` (short `/fs`, with suffix `/fs1` ... `/fs4`): lists your queued uploads like `/cancel` does. Tap `/fs_ID` to start that upload now. With only one queued task it starts directly.
+- `/status` shows a **Force Start** link on every queued task.
+- `-f` argument: `/l link -f` or `/m link -f` makes only that task skip the upload queue.
+- Added to /help, the `/l` and `/m` usage buttons and the bot command menu.
