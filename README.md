@@ -337,3 +337,7 @@ In a group the bot needs the **Delete messages** admin right. Once the command i
 ## v1.24.22
 
 Delete Links also deletes the source file message (reply / caption leech) right after the bot has downloaded it.
+
+## v1.24.23
+
+Login self-heal also handles `SESSION_REVOKED` / `SESSION_EXPIRED` (stored bot login dropped, logs in again with BOT_TOKEN).

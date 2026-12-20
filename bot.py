@@ -4603,7 +4603,7 @@ async def main():
         os.environ.pop("LEECH_LOGIN_RETRY", None)
     except Exception as e:  # noqa: BLE001
         if (
-            type(e).__name__ in ("AuthKeyDuplicated", "AuthKeyUnregistered", "AuthKeyInvalid")
+            type(e).__name__ in ("AuthKeyDuplicated", "AuthKeyUnregistered", "AuthKeyInvalid", "SessionRevoked", "SessionExpired")
             and db.ENABLED and os.environ.get("LEECH_LOGIN_RETRY") != "1"
         ):
             # the login stored in MongoDB is not accepted any more (same key used twice, or revoked):
