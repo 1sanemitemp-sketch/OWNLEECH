@@ -348,3 +348,7 @@ Login self-heal also handles `SESSION_REVOKED` / `SESSION_EXPIRED` (stored bot l
 - **Mirror finished message** is short now (WZML-X style: size, time, modes, type, path, buttons). No file list any more.
 - **Google Drive leech / mirror:** public files AND public folders download without any token or rclone (tried first). A private link gets a clear "private" message. The file / folder name shows at once.
 - Downloads from Google Drive write the file in a thread so a slow disk can not freeze the bot.
+
+## v1.24.25
+
+Google Drive links: the task never shows "view" (the last part of the link) as the name any more; the real file / folder name from Drive is shown during the download.

@@ -330,6 +330,8 @@ def over_limit(t, total, key):
 def url_name(link):
     """Last part of the link (like aria2 shows before the server tells the real name); '' when there is none."""
     try:
+        if G.is_gdrive(link or ""):  # .../file/d/ID/view: "view" is not a name, the real one comes from Drive
+            return ""
         p = urllib.parse.urlparse(link or "")
         base = os.path.basename(urllib.parse.unquote(p.path).rstrip("/"))
         return base if p.scheme in ("http", "https") and base else ""

@@ -382,6 +382,8 @@ async def _public_get(ses, t, fid, dest_dir, hint_name, meter, check, total_box)
         m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cd, re.I) or re.search(r'filename="([^"]+)"', cd, re.I)
         name = urllib.parse.unquote(m.group(1)) if m else (hint_name or fid)
         name = U.safe_filename(os.path.basename(name))
+        if dest_dir == t.dir:
+            t.name = name  # single file: the real name is shown from the first second
         length = int(r.headers.get("Content-Length") or 0)
         total_box[0] += length
         t.total = max(t.total or 0, total_box[0])
