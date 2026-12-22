@@ -5,6 +5,7 @@
 * token.pickle / token.json are only *read as data*: the pickle is loaded with a loader that never runs code.
 """
 import asyncio
+import html
 import json
 import logging
 import mimetypes
@@ -322,7 +323,7 @@ async def _stream(ses, url, params, headers, dest, meter, resume=True, tok=None)
                     meter.t.done = max(meter.t.done - os.path.getsize(dest), 0)
                 with open(dest, mode) as fh:
                     async for chunk in r.content.iter_chunked(1024 * 1024):
-                        fh.write(chunk)
+                        await asyncio.to_thread(fh.write, chunk)  # never block the bot on a slow disk
                         meter.add(len(chunk))
                 return
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
@@ -335,6 +336,7 @@ async def download(t, tok, fid, hint, check=None):
     """Download a file or folder with an account token into ``t.dir``. Sets t.name / t.total."""
     async with new_session() as ses:
         item = await meta(ses, tok, fid)
+        t.name = U.safe_filename(item["name"])  # shown at once, listing a big folder takes a while
         files = await walk(ses, tok, item)
         if not files:
             raise GDError("This Google Drive folder is empty.")
@@ -366,31 +368,106 @@ async def download(t, tok, fid, hint, check=None):
         t.done = max(t.done, t.total)
 
 
+PUBLIC_DL = "https://drive.usercontent.google.com/download"
+
+
+async def _public_get(ses, t, fid, dest_dir, hint_name, meter, check, total_box):
+    """One public file without any account into dest_dir. Returns the saved path."""
+    params = {"id": fid, "export": "download", "confirm": "t"}
+    async with ses.get(PUBLIC_DL, params=params, headers=UA) as r:
+        ctype = (r.headers.get("Content-Type") or "").lower()
+        if r.status != 200 or ctype.startswith("text/html"):
+            raise NoAccess("This Google Drive link is private, or its download quota is exceeded.")
+        cd = r.headers.get("Content-Disposition") or ""
+        m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cd, re.I) or re.search(r'filename="([^"]+)"', cd, re.I)
+        name = urllib.parse.unquote(m.group(1)) if m else (hint_name or fid)
+        name = U.safe_filename(os.path.basename(name))
+        length = int(r.headers.get("Content-Length") or 0)
+        total_box[0] += length
+        t.total = max(t.total or 0, total_box[0])
+        if check:
+            check(total_box[0])
+        os.makedirs(dest_dir, exist_ok=True)
+        path = os.path.join(dest_dir, name)
+        with open(path, "wb") as fh:
+            async for chunk in r.content.iter_chunked(1024 * 1024):
+                await asyncio.to_thread(fh.write, chunk)
+                meter.add(len(chunk))
+    return path
+
+
 async def download_public(t, fid, check=None):
-    """A public *file* link without any account. Folders need an account or yt-dlp."""
+    """A public *file* link without any account."""
     async with new_session() as ses:
-        url = "https://drive.usercontent.google.com/download"
-        params = {"id": fid, "export": "download", "confirm": "t"}
-        async with ses.get(url, params=params, headers=UA) as r:
-            ctype = (r.headers.get("Content-Type") or "").lower()
-            if r.status != 200 or ctype.startswith("text/html"):
-                raise NoAccess("This Google Drive link is private, a folder, or its download quota is exceeded.")
-            cd = r.headers.get("Content-Disposition") or ""
-            m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cd, re.I) or re.search(r'filename="([^"]+)"', cd, re.I)
-            name = urllib.parse.unquote(m.group(1)) if m else fid
-            name = U.safe_filename(os.path.basename(name))
-            if t.new_name and not t.extract and not t.zip:
-                name = U.safe_filename(U.named(t.new_name, os.path.splitext(name)[1]))
-            t.name = name
-            t.total = int(r.headers.get("Content-Length") or 0)
-            if check:
-                check(t.total)
-            meter = Meter(t)
-            os.makedirs(t.dir, exist_ok=True)
-            with open(os.path.join(t.dir, name), "wb") as fh:
-                async for chunk in r.content.iter_chunked(1024 * 1024):
-                    fh.write(chunk)
-                    meter.add(len(chunk))
+        meter = Meter(t)
+        box = [0]
+        path = await _public_get(ses, t, fid, t.dir, "", meter, check, box)
+        name = os.path.basename(path)
+        if t.new_name and not t.extract and not t.zip:
+            new = U.safe_filename(U.named(t.new_name, os.path.splitext(name)[1]))
+            os.replace(path, os.path.join(t.dir, new))
+            name = new
+        t.name = name
+        t.done = max(t.done, t.total)
+
+
+async def public_title(ses, fid):
+    """Name of a public folder (from its page title), '' when it cannot be read."""
+    try:
+        async with ses.get(folder_url(fid), headers=UA) as r:
+            if r.status != 200:
+                return ""
+            page = await r.text(errors="replace")
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return ""
+    m = re.search(r"<title>\s*(.*?)\s*(?:-\s*Google Drive)?\s*</title>", page, re.S)
+    name = html.unescape(m.group(1)).strip() if m else ""
+    return "" if name.lower() in ("google drive", "sign in", "") else name
+
+
+async def public_list(ses, fid):
+    """[(id, name, is_folder)] of a public folder (the page Google builds for 'embed folder')."""
+    async with ses.get("https://drive.google.com/embeddedfolderview", params={"id": fid}, headers=UA) as r:
+        if r.status != 200:
+            raise NoAccess("This Google Drive folder is private or does not exist.")
+        page = await r.text(errors="replace")
+    out = []
+    blocks = re.split(r'<div class="flip-entry"', page)[1:]
+    for b in blocks:
+        mid = re.search(r'id="entry-([A-Za-z0-9_-]+)"', b)
+        if not mid:
+            continue
+        title = re.search(r'class="flip-entry-title">([^<]*)<', b)
+        out.append((mid.group(1), html.unescape(title.group(1)).strip() if title else mid.group(1), "/folders/" in b))
+    return out
+
+
+async def public_walk(ses, fid, rel="", depth=0):
+    files = []
+    for cid, name, is_folder in await public_list(ses, fid):
+        name = U.safe_filename(name)
+        if is_folder:
+            if depth < 15:
+                files += await public_walk(ses, cid, os.path.join(rel, name), depth + 1)
+        else:
+            files.append((cid, rel, name))
+    return files
+
+
+async def download_public_folder(t, fid, check=None):
+    """A public folder without any account."""
+    async with new_session() as ses:
+        top = U.safe_filename(await public_title(ses, fid) or f"GDrive_{fid[:8]}")
+        t.name = top  # the folder name is shown at once
+        files = await public_walk(ses, fid)
+        if not files:
+            raise NoAccess("This Google Drive folder is private, empty, or too big to list without an account.")
+        meter = Meter(t)
+        box = [0]
+        for cid, rel, name in files:
+            if t.cancel:
+                raise Cancelled
+            await _public_get(ses, t, cid, os.path.join(t.dir, top, rel), name, meter, check, box)
         t.done = max(t.done, t.total)
 
 

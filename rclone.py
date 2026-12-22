@@ -190,7 +190,7 @@ async def gd_download(t, conf, remote, fid, meter, check=None):
     folder = f"{remote},root_folder_id={fid}:"
     os.makedirs(t.dir, exist_ok=True)
     rc, _, _ = await _run(conf, "lsjson", "--max-depth", "1", folder)
-    t.name = f"GDrive {fid[:8]}"
+    t.name = t.name or f"GDrive {fid[:8]}"
     if rc == 0:  # a folder
         t.total = await size(conf, folder)
         if check and t.total:

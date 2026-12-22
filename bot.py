@@ -887,8 +887,25 @@ async def dl_gdrive(t):
         shutil.rmtree(t.dir, ignore_errors=True)
         os.makedirs(t.dir, exist_ok=True)
 
+    tokens = S.gd_tokens(t.uid)
+    confs = [p for p in (S.rclone_of(t.uid), S.global_file("rclone.conf") if C.GDRIVE_SHARED else None) if p]
+    confs = [p for p in confs if RC.available() and RC.drive_remote(p)]
     try:
-        for label, path in S.gd_tokens(t.uid):
+        # 1) public link: no account needed (file or folder)
+        try:
+            if hint:
+                await G.download_public_folder(t, fid, check)
+            else:
+                await G.download_public(t, fid, check)
+            return
+        except G.NoAccess as e:
+            last = e
+            clean()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            last = RuntimeError(f"network error ({type(e).__name__})")
+            clean()
+        # 2) private: your token.pickle, then your rclone Drive
+        for label, path in tokens:
             try:
                 with open(path, "rb") as fh:
                     tok = G.Token(fh.read(), label)
@@ -899,31 +916,32 @@ async def dl_gdrive(t):
                 clean()
             except (ValueError, OSError) as e:
                 last = RuntimeError(f"{label}: {e}")
-        confs = [p for p in (S.rclone_of(t.uid), S.global_file("rclone.conf") if C.GDRIVE_SHARED else None) if p]
         for conf in confs:
-            remote = RC.drive_remote(conf) if RC.available() else None
-            if not remote:
-                continue
+            remote = RC.drive_remote(conf)
             try:
+                if hint:  # show the folder name early
+                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as ses:
+                        nm = await G.public_title(ses, fid)
+                    if nm:
+                        t.name = U.safe_filename(nm)
                 await RC.gd_download(t, conf, remote, fid, G.Meter(t), check)
                 return
             except RC.RcloneError as e:
                 last = e
                 clean()
-        if not hint:  # a public file needs no account
-            try:
-                await G.download_public(t, fid, check)
-                return
-            except G.NoAccess as e:
-                last = last or e
-                clean()
     except (G.Cancelled, RC.Cancelled):
         raise Cancelled
     except G.GDError as e:
         raise RuntimeError(str(e))
+    if not tokens and not confs:
+        raise RuntimeError(
+            "🔒 This Google Drive link is private (or its download quota is over).\n"
+            "Public links need no setup. For private ones send your token.pickle or an rclone.conf "
+            "with a Drive remote in /us → Mirror Settings."
+        )
     raise RuntimeError(
-        f"Cannot open this Google Drive link ({str(last or 'private or not found')[:160]}). "
-        "If it is private, set your token.pickle or an rclone.conf with a Drive remote in /us -> Mirror Settings."
+        f"🔒 Cannot open this Google Drive link with your account ({str(last or 'no access')[:160]}).\n"
+        "Check that your Drive account can open it."
     )
 
 
@@ -2035,15 +2053,21 @@ async def cloud_upload(t, files):
     except RC.RcloneError as e:
         raise RuntimeError(f"RClone: {e}")
     total = t.total or sum(os.path.getsize(f) for f in files if os.path.exists(f))
+    many = len(files) > 1
+    if t.mode == "rc":
+        place = html.escape(main)
+    else:
+        place = f'<a href="{main}">Google Drive</a>'
     text = (
-        f"✅ <b>{service} Upload Completed</b>\n\n"
-        f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
-        f"┌ <b>Size</b> : {U.hsize(total)}\n"
-        f"├ <b>Files</b> : {len(files)}\n"
-        f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
-        f"├ <b>Service</b> : {service}\n"
-        f"└ <b>By</b> : {t.mention}\n\n"
-        f"<b>Files :</b>\n{lines}"
+        f"<b><i>{html.escape(t.final_name or t.name)}</i></b>\n│\n"
+        f"┟ <b>Task Size</b> → {U.hsize(total)}\n"
+        f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
+        f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
+        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Mirror')}\n"
+        f"┠ <b>Type</b> → {'Folder' if many else 'File'}\n"
+        + (f"┠ <b>Files</b> → {len(files)}\n" if many else "")
+        + f"┠ <b>Path</b> → {place}\n"
+        f"┖ <b>Task By</b> → {t.mention}"
     )
     await notify(t, text, rows)
     where = main if main.startswith("http") else html.escape(main)
@@ -3344,7 +3368,7 @@ def mirror_dest(uid, up, pd):
     else:  # default upload from /us, else the first service that is set up
         pref = s["updest"]
         has = {
-            "gd": bool(S.gd_tokens(uid)), "rc": bool(s["rcpath"] and (S.rclone_of(uid) or S.global_file("rclone.conf"))),
+            "gd": bool(S.gd_tokens(uid)), "rc": bool(S.rclone_of(uid) or S.global_file("rclone.conf")),
             "pd": bool(S.pd_key(uid)),
         }
         kind = pref if pref and has.get(pref) else next((k for k in ("gd", "rc", "pd") if has[k]), None)
@@ -3363,8 +3387,12 @@ def mirror_dest(uid, up, pd):
     if not RC.available():
         return None, "❌ rclone is not installed in this bot image. Rebuild it with the new Dockerfile."
     ref = RC.split_ref(path or "")
-    if not ref:
-        return None, "❌ No RClone path.\nSet it in /us → Mirror Settings → RClone Path (like <code>gdrive:Mirror</code>), or use <code>-up remote:path</code>."
+    if not ref:  # no RClone Path set: the root of the first remote of your rclone.conf
+        conf = S.rclone_of(uid) or S.global_file("rclone.conf")
+        names = list(RC.remotes(conf)) if conf else []
+        if not names:
+            return None, "❌ No rclone.conf.\nSend your rclone.conf in /us → Mirror Settings → RClone (the RClone Path is optional, without it the root of your drive is used)."
+        return "rc", (conf, names[0], "")
     mrcc, remote, sub = ref
     conf = S.rclone_conf(uid, remote, mrcc)
     if not conf or remote not in RC.remotes(conf):

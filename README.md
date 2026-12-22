@@ -341,3 +341,10 @@ Delete Links also deletes the source file message (reply / caption leech) right 
 ## v1.24.23
 
 Login self-heal also handles `SESSION_REVOKED` / `SESSION_EXPIRED` (stored bot login dropped, logs in again with BOT_TOKEN).
+
+## v1.24.24: mirror / GDrive fixes
+
+- **RClone Path is optional.** Without it `/mirror` uploads to the root of the first remote of your rclone.conf.
+- **Mirror finished message** is short now (WZML-X style: size, time, modes, type, path, buttons). No file list any more.
+- **Google Drive leech / mirror:** public files AND public folders download without any token or rclone (tried first). A private link gets a clear "private" message. The file / folder name shows at once.
+- Downloads from Google Drive write the file in a thread so a slow disk can not freeze the bot.
