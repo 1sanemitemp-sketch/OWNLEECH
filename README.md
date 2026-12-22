@@ -352,3 +352,7 @@ Login self-heal also handles `SESSION_REVOKED` / `SESSION_EXPIRED` (stored bot l
 ## v1.24.25
 
 Google Drive links: the task never shows "view" (the last part of the link) as the name any more; the real file / folder name from Drive is shown during the download.
+
+## v1.24.26: -t without a link = no thumbnail
+
+`-t` alone (or `-t none`, like WZML-X) uploads that task without any thumbnail: your saved thumbnail and the auto frame are both skipped. `-t link` still sets a thumbnail from the link.

@@ -373,7 +373,8 @@ class Task:
         self.extract = e
         self.rename_tpl = ""  # -ar: Auto Rename format for THIS task only (like -t for the thumbnail)
         self.new_name = name  # -n: the exact new name
-        self.thumb_link = thumb_link
+        self.no_thumb = (thumb_link or "").lower() == "none"  # -t / -t none: upload without any thumbnail
+        self.thumb_link = None if self.no_thumb else thumb_link
         self.thumb = None
         self.cover = None
         self.job = None
@@ -2115,7 +2116,9 @@ async def send_file(t, f, s, thumb, prog):
     # HD cover: -t link / your thumbnail first, otherwise a frame taken from the video itself
     th = thumb
     cv = (t.cover if t.thumb else S.cover_of(t.uid)) or thumb
-    if is_video and not thumb:
+    if t.no_thumb:  # -t / -t none
+        th = cv = None
+    elif is_video and not thumb:
         th, cv = await make_covers(f, dur, f"{t.id}_{tag}")
     long_name = bool(USER) and C.NAME_VIA_USER and len(name) > C.LONG_NAME
     sent = None
@@ -2252,7 +2255,7 @@ UP_TICK = {"n": 0}  # counts upload progress of ALL tasks: a task queued behind 
 
 async def upload_all(t, files, s):
     """Upload every file. The status shows ONE overall progress for all files together."""
-    thumb = t.thumb or S.thumb_of(t.uid)
+    thumb = None if t.no_thumb else (t.thumb or S.thumb_of(t.uid))
     sizes = [os.path.getsize(f) for f in files]
     n = len(files)
     limit = S.split_limit(s)
@@ -2797,8 +2800,12 @@ def parse(tokens):
             i += 1
             up = tokens[i] if i < len(tokens) else ""
         elif tk == "-t":
-            i += 1
-            thumb = tokens[i] if i < len(tokens) else None
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+            if nxt is None or (nxt.startswith("-") and not nxt.lower().startswith(("http", "tg:"))):
+                thumb = "none"  # -t alone = no thumbnail (WZML-X: -t none)
+            else:
+                i += 1
+                thumb = nxt
         elif (tk.startswith("http://") or tk.startswith("https://") or tk.startswith("magnet:")) and not link:
             link = tk
         i += 1
@@ -3431,7 +3438,7 @@ USAGE = {
     ),
     "Auto-Rename": (
         "<b>Auto Rename for this task</b>: -ar\n\n"
-        "/cmd link -e -t thumb-link -ar {name} {season}{episode} [{resolution}]{extension}\n"
+        "/cmd link -e -t thumb-link (or -t / -t none = no thumbnail) -ar {name} {season}{episode} [{resolution}]{extension}\n"
         "/cmd link -e -ar {name}{extension} -n name.zip\n\n"
         "Like -t for the thumbnail, the format is used for the current task only, your saved Auto Rename in "
         "/us is not changed and not needed. It is applied to every file (also after -e / -z). "
