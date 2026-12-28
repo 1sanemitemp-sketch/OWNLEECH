@@ -413,18 +413,30 @@ async def download_public(t, fid, check=None):
         t.done = max(t.done, t.total)
 
 
+BAD_TITLES = ("google drive", "sign in", "sign-in", "google drive: sign-in", "google accounts", "google docs", "error", "")
+
+
+def _clean_title(raw):
+    name = html.unescape(raw or "").strip()
+    name = re.sub(r"\s*-\s*Google Drive\s*$", "", name).strip()
+    return "" if name.lower() in BAD_TITLES or "sign-in" in name.lower() or "sign in" in name.lower() else name
+
+
 async def public_title(ses, fid):
-    """Name of a public folder (from its page title), '' when it cannot be read."""
-    try:
-        async with ses.get(folder_url(fid), headers=UA) as r:
-            if r.status != 200:
-                return ""
-            page = await r.text(errors="replace")
-    except (aiohttp.ClientError, asyncio.TimeoutError):
-        return ""
-    m = re.search(r"<title>\s*(.*?)\s*(?:-\s*Google Drive)?\s*</title>", page, re.S)
-    name = html.unescape(m.group(1)).strip() if m else ""
-    return "" if name.lower() in ("google drive", "sign in", "") else name
+    """Name of a public folder, '' when it cannot be read (never a Google 'Sign-in' page title)."""
+    for url, params in (("https://drive.google.com/embeddedfolderview", {"id": fid}), (folder_url(fid), None)):
+        try:
+            async with ses.get(url, params=params, headers=UA) as r:
+                if r.status != 200:
+                    continue
+                page = await r.text(errors="replace")
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            continue
+        m = re.search(r"<title>(.*?)</title>", page, re.S)
+        name = _clean_title(m.group(1)) if m else ""
+        if name:
+            return name
+    return ""
 
 
 async def public_list(ses, fid):
@@ -456,10 +468,10 @@ async def public_walk(ses, fid, rel="", depth=0):
     return files
 
 
-async def download_public_folder(t, fid, check=None):
+async def download_public_folder(t, fid, check=None, name_hint=""):
     """A public folder without any account."""
     async with new_session() as ses:
-        top = U.safe_filename(await public_title(ses, fid) or f"GDrive_{fid[:8]}")
+        top = U.safe_filename(name_hint or await public_title(ses, fid) or f"GDrive_{fid[:8]}")
         t.name = top  # the folder name is shown at once
         files = await public_walk(ses, fid)
         if not files:

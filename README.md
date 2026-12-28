@@ -356,3 +356,7 @@ Google Drive links: the task never shows "view" (the last part of the link) as t
 ## v1.24.26: -t without a link = no thumbnail
 
 `-t` alone (or `-t none`, like WZML-X) uploads that task without any thumbnail: your saved thumbnail and the auto frame are both skipped. `-t link` still sets a thumbnail from the link.
+
+## v1.24.27
+
+Google Drive folder name: a Google "Sign-in" page title is never used as the name any more. The name comes from the folder list page, or from your Drive account when you have one.
