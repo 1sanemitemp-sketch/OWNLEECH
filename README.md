@@ -374,3 +374,7 @@ Status / finished messages: the Out Mode shows ` (Zip)` or ` (Unzip)` when you u
 - **Auto Rename before zip:** with `-z`, your saved Auto Rename (or `-ar`) renames every file first, then the files are zipped.
 - **No extra folder in the zip:** a downloaded folder (Google Drive folder link ...) is zipped from the inside, so its files sit at the root of the zip. Only `-m name` keeps its folder.
 - `-n name` on a Google Drive link shows that name from the start and names the zip.
+
+## v1.24.31: mirror finished message
+
+The PixelDrain / GDrive / RClone finished message is now a clean WZML-X style block (name, Task Size, Time Taken, In Mode, Out Mode, Type, Files, Path, Task By). It is also copied to your bot PM when the command was used in a group, and sent to the mirror log chat.

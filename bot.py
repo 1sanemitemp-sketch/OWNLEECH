@@ -1926,11 +1926,38 @@ async def log_call(kind, chat, fn):
     return None
 
 
-async def log_send(kind, text):
+async def log_send(kind, text, rows=None):
     """Post a text log (never raises - a missing channel or permission must not break a task)."""
     chat = C.log_id(kind)
     if chat:
-        await log_call(kind, chat, lambda: send(app, chat, text))
+        await log_call(kind, chat, lambda: send(app, chat, text, rows))
+
+
+async def mirror_done(t, text, rows):
+    """Finished mirror (WZML-X): the message in the chat, the same message in your bot PM, and in the mirror log chat."""
+    await notify(t, text, rows, auto=True)
+    if not t.private:  # command was sent in a group
+        try:
+            await send(app, t.uid, text, rows)
+        except Exception as e:  # noqa: BLE001 - the user never started the bot
+            log.warning("mirror message to PM failed: %r", e)
+    spawn(log_send("mirror", text, rows))
+
+
+def mirror_text(t, total, files, place):
+    """WZML-X style finished block of a mirror (GDrive / RClone / PixelDrain)."""
+    many = len(files) > 1
+    return (
+        f"<b><i>{html.escape(t.final_name or t.name)}</i></b>\n│\n"
+        f"┟ <b>Task Size</b> → {U.hsize(total)}\n"
+        f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
+        f"┠ <b>In Mode</b> → #{html.escape(t.engine if t.engine != '-' else 'Direct')}\n"
+        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Mirror')}{out_suffix(t)}\n"
+        f"┠ <b>Type</b> → {'Folder' if many else 'File'}\n"
+        + (f"┠ <b>Files</b> → {len(files)}\n" if many else "")
+        + (f"┠ <b>Path</b> → {place}\n" if place else "")
+        + f"┖ <b>Task By</b> → {t.mention}"
+    )
 
 
 async def log_copy(kind, sent):
@@ -2031,22 +2058,7 @@ async def finish_pd(t, files, results, list_id):
     total = t.total or sum(os.path.getsize(f) for f in files if os.path.exists(f))
     links = [f"https://pixeldrain.com/u/{fid}" for _, fid in results]
     main = f"https://pixeldrain.com/l/{list_id}" if list_id else links[0]
-    lines = "\n".join(
-        f'{i}. <a href="{url}">{html.escape(n)}</a>'
-        for i, ((n, _), url) in enumerate(zip(results[:10], links), 1)
-    )
-    text = (
-        "✅ <b>PixelDrain Upload Completed</b>\n\n"
-        f"<code>{html.escape(t.final_name or t.name)}</code>\n\n"
-        f"┌ <b>Size</b> : {U.hsize(total)}\n"
-        f"├ <b>Files</b> : {len(files)}\n"
-        f"├ <b>Time</b> : {U.htime(time.time() - t.start)}\n"
-        "├ <b>Service</b> : PixelDrain\n"
-        f"└ <b>By</b> : {t.mention}\n\n"
-        f"<b>Files :</b>\n{lines}"
-    )
-    await notify(t, text, [[B("☁️ PixelDrain Link", url=main, style=GREEN)]])
-    spawn(log_send("mirror", f"➲  <b><u>PixelDrain Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {main}"))
+    await mirror_done(t, mirror_text(t, total, files, ""), [[B("☁️ PixelDrain Link", url=main, style=GREEN)]])
 
 
 async def cloud_upload(t, files):
@@ -2076,25 +2088,8 @@ async def cloud_upload(t, files):
     except RC.RcloneError as e:
         raise RuntimeError(f"RClone: {e}")
     total = t.total or sum(os.path.getsize(f) for f in files if os.path.exists(f))
-    many = len(files) > 1
-    if t.mode == "rc":
-        place = html.escape(main)
-    else:
-        place = f'<a href="{main}">Google Drive</a>'
-    text = (
-        f"<b><i>{html.escape(t.final_name or t.name)}</i></b>\n│\n"
-        f"┟ <b>Task Size</b> → {U.hsize(total)}\n"
-        f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
-        f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Mirror')}{out_suffix(t)}\n"
-        f"┠ <b>Type</b> → {'Folder' if many else 'File'}\n"
-        + (f"┠ <b>Files</b> → {len(files)}\n" if many else "")
-        + f"┠ <b>Path</b> → {place}\n"
-        f"┖ <b>Task By</b> → {t.mention}"
-    )
-    await notify(t, text, rows)
-    where = main if main.startswith("http") else html.escape(main)
-    spawn(log_send("mirror", f"➲  <b><u>{service} Done:</u></b>\n ┃\n ┠ <b>User :</b> {t.mention} ( #ID{t.uid} )\n ┗ <b>Link:</b> {where}"))
+    place = html.escape(main) if t.mode == "rc" else f'<a href="{main}">Google Drive</a>'
+    await mirror_done(t, mirror_text(t, total, files, place), rows)
 
 
 def md5_of(path):
