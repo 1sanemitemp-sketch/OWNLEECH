@@ -364,3 +364,7 @@ Google Drive folder name: a Google "Sign-in" page title is never used as the nam
 ## v1.24.28
 
 Google Drive folder name, tried in this order: your token.pickle, the login inside your rclone.conf, then the public folder page (og:title with a browser identity). A "Sign-in" title is never used.
+
+## v1.24.29
+
+Status / finished messages: the Out Mode shows ` (Zip)` or ` (Unzip)` when you used `-z` / `-e`, like WZML-X (`#Leech (Unzip)`).

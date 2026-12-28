@@ -352,6 +352,11 @@ TASK_SEQ = itertools.count(1)
 OUT_MODE = {"leech": "Leech", "pd": "PixelDrain", "gd": "GDrive", "rc": "RClone"}
 
 
+def out_suffix(t):
+    """WZML-X: ' (Zip)' / ' (Unzip)' after the Out Mode."""
+    return " (Zip)" if t.zip else " (Unzip)" if t.extract else ""
+
+
 class Task:
     def __init__(self, m, link, z, e, name, thumb_link, dests, mode="leech"):
         user = m.from_user
@@ -507,7 +512,7 @@ def render(t, n=None):
         f"┠ <b>Time</b> → <i>{U.htime(eta)} of {U.htime(elapsed + eta)} ( {U.htime(elapsed)} )</i>\n"
         f"┠ <b>Engine</b> → <i>{engine_label(t)}</i>\n"
         f"┠ <b>In Mode</b> → <i>#{html.escape(t.engine)}</i>\n"
-        f"┠ <b>Out Mode</b> → <i>#{OUT_MODE.get(t.mode, 'Leech')}</i>\n"
+        f"┠ <b>Out Mode</b> → <i>#{OUT_MODE.get(t.mode, 'Leech')}{out_suffix(t)}</i>\n"
         + (f"┠ <b>Force Start</b> → <i>/fs{SUF}_{t.id}</i>\n" if status.startswith("Queued") and not t.force else "")
         + f"<b>┖ Stop</b> → <i>/c{SUF}_{t.id}</i>"
     )
@@ -2064,7 +2069,7 @@ async def cloud_upload(t, files):
         f"┟ <b>Task Size</b> → {U.hsize(total)}\n"
         f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
         f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Mirror')}\n"
+        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Mirror')}{out_suffix(t)}\n"
         f"┠ <b>Type</b> → {'Folder' if many else 'File'}\n"
         + (f"┠ <b>Files</b> → {len(files)}\n" if many else "")
         + f"┠ <b>Path</b> → {place}\n"
@@ -2452,7 +2457,7 @@ def stop_block(t, title, reason):
         f"┠ <b>Task Size</b> → {U.hsize(total)}\n"
         f"┠ <b>Time Taken</b> → {U.htime(time.time() - t.start)}\n"
         f"┠ <b>In Mode</b> → #{html.escape(t.engine)}\n"
-        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Leech')}\n"
+        f"┠ <b>Out Mode</b> → #{OUT_MODE.get(t.mode, 'Leech')}{out_suffix(t)}\n"
         f"┖ <b>Task By</b> → {t.mention}"
     )
 
