@@ -488,6 +488,13 @@ def msg_link(t):
     return ""
 
 
+def shown_name(t):
+    """-n on a Google Drive link names the whole task (download, archive) from the first second."""
+    if t.new_name and t.status.startswith(("Download", "Extract", "Archive")) and G.is_gdrive(t.link or ""):
+        return t.new_name
+    return t.name or url_name(t.link) or "Starting..."
+
+
 def render(t, n=None):
     pct = (t.done / t.total * 100) if t.total else 0
     elapsed = time.time() - t.start
@@ -500,7 +507,7 @@ def render(t, n=None):
     if m:
         status, count = m.group(1), f"┠ <b>Count:</b> → <b>( {m.group(2)} / {m.group(3)} )</b>\n"
     return (
-        f"{num}<b><i>{html.escape(t.name or url_name(t.link) or 'Starting...')}</i></b>\n\n"
+        f"{num}<b><i>{html.escape(shown_name(t))}</i></b>\n\n"
         f"<b>Task By {t.mention} </b> ( <code>#ID{t.uid}</code> ){link}\n"
         f"┟ [{U.bar(pct)}] <i>{pct:.2f}%</i>\n"
         f"┠ <b>Processed</b> → <i>{U.hsize(t.done)} of {U.hsize(t.total)}</i>\n"
@@ -1421,7 +1428,17 @@ async def make_zip(t, files):
     t.name, t.total = base + ".zip", total
     t.done = t.speed = t._c = 0
     t._t = time.time()
-    rc, tail = await run_7z(t, [SEVENZ, "a", "-tzip", "-mx=1", "-bsp1", *pw_arg(t), out, "."], total, 0, cwd=t.dir)
+    # no extra wrapper folder: a downloaded folder (Drive link ...) is zipped from the inside, its files sit at the zip root.
+    # Only -m <name> keeps its folder.
+    root = t.dir
+    if not t.folder:
+        while True:
+            ents = os.listdir(root)
+            if len(ents) == 1 and os.path.isdir(os.path.join(root, ents[0])):
+                root = os.path.join(root, ents[0])
+            else:
+                break
+    rc, tail = await run_7z(t, [SEVENZ, "a", "-tzip", "-mx=1", "-bsp1", *pw_arg(t), out, "."], total, 0, cwd=root)
     if rc != 0:
         raise RuntimeError("Zip failed: " + tail[-200:])
     shutil.rmtree(t.dir, ignore_errors=True)
@@ -2640,11 +2657,13 @@ async def run_task(t):
             files = await extract(t)
         if t.ffcmds:
             files = await run_ffmpeg(t, files)
-        if t.zip:
+        if t.zip:  # Auto Rename (or -ar) renames the files first, then they are zipped
+            files = await smart_names(t, files, s, auto=True)
             files = await make_zip(t, files)
-        elif t.new_name and len(files) == 1:
-            files = [rename_one(t, files[0])]
-        files = await smart_names(t, files, s, auto=True)  # your saved Auto Rename (or -ar) always runs, -n only names the download
+        else:
+            if t.new_name and len(files) == 1:
+                files = [rename_one(t, files[0])]
+            files = await smart_names(t, files, s, auto=True)  # your saved Auto Rename (or -ar) always runs, -n only names the download
         log.info("task %s: final names %s", t.id, [os.path.basename(f) for f in files][:5])
         files = await apply_metadata(t, files, s)
         if t.mode == "leech":

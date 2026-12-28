@@ -368,3 +368,9 @@ Google Drive folder name, tried in this order: your token.pickle, the login insi
 ## v1.24.29
 
 Status / finished messages: the Out Mode shows ` (Zip)` or ` (Unzip)` when you used `-z` / `-e`, like WZML-X (`#Leech (Unzip)`).
+
+## v1.24.30: zip
+
+- **Auto Rename before zip:** with `-z`, your saved Auto Rename (or `-ar`) renames every file first, then the files are zipped.
+- **No extra folder in the zip:** a downloaded folder (Google Drive folder link ...) is zipped from the inside, so its files sit at the root of the zip. Only `-m name` keeps its folder.
+- `-n name` on a Google Drive link shows that name from the start and names the zip.
