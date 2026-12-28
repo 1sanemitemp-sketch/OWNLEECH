@@ -360,3 +360,7 @@ Google Drive links: the task never shows "view" (the last part of the link) as t
 ## v1.24.27
 
 Google Drive folder name: a Google "Sign-in" page title is never used as the name any more. The name comes from the folder list page, or from your Drive account when you have one.
+
+## v1.24.28
+
+Google Drive folder name, tried in this order: your token.pickle, the login inside your rclone.conf, then the public folder page (og:title with a browser identity). A "Sign-in" title is never used.

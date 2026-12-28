@@ -897,15 +897,9 @@ async def dl_gdrive(t):
         # 1) public link: no account needed (file or folder)
         try:
             if hint:
-                hint_name = ""
-                for _label, _path in tokens[:1]:  # your account knows the real folder name for sure
-                    try:
-                        with open(_path, "rb") as fh:
-                            _tok = G.Token(fh.read(), _label)
-                        async with G.new_session() as _ses:
-                            hint_name = (await G.meta(_ses, _tok, fid))["name"]
-                    except Exception:  # noqa: BLE001
-                        hint_name = ""
+                hint_name = await G.real_name(fid, tokens, [(c, RC.drive_remote(c)) for c in confs])
+                if hint_name:
+                    t.name = U.safe_filename(hint_name)
                 await G.download_public_folder(t, fid, check, hint_name)
             else:
                 await G.download_public(t, fid, check)
@@ -931,11 +925,6 @@ async def dl_gdrive(t):
         for conf in confs:
             remote = RC.drive_remote(conf)
             try:
-                if hint:  # show the folder name early
-                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as ses:
-                        nm = await G.public_title(ses, fid)
-                    if nm:
-                        t.name = U.safe_filename(nm)
                 await RC.gd_download(t, conf, remote, fid, G.Meter(t), check)
                 return
             except RC.RcloneError as e:

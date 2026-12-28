@@ -422,21 +422,89 @@ def _clean_title(raw):
     return "" if name.lower() in BAD_TITLES or "sign-in" in name.lower() or "sign in" in name.lower() else name
 
 
+BROWSER = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def _page_name(page):
+    """Folder / file name out of a Drive page: og:title first, then <title>."""
+    for pat in (r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', r'<meta[^>]+content="([^"]*)"[^>]+property="og:title"',
+                r"<title>(.*?)</title>"):
+        m = re.search(pat, page, re.S)
+        name = _clean_title(m.group(1)) if m else ""
+        if name:
+            return name
+    return ""
+
+
 async def public_title(ses, fid):
     """Name of a public folder, '' when it cannot be read (never a Google 'Sign-in' page title)."""
-    for url, params in (("https://drive.google.com/embeddedfolderview", {"id": fid}), (folder_url(fid), None)):
+    for url, params in ((folder_url(fid), None), ("https://drive.google.com/embeddedfolderview", {"id": fid}),
+                        (folder_url(fid) + "?usp=sharing", None)):
         try:
-            async with ses.get(url, params=params, headers=UA) as r:
+            async with ses.get(url, params=params, headers=BROWSER) as r:
                 if r.status != 200:
                     continue
                 page = await r.text(errors="replace")
         except (aiohttp.ClientError, asyncio.TimeoutError):
             continue
-        m = re.search(r"<title>(.*?)</title>", page, re.S)
-        name = _clean_title(m.group(1)) if m else ""
+        name = _page_name(page)
         if name:
             return name
     return ""
+
+
+def token_from_conf(conf, remote):
+    """A Token built from the OAuth login inside an rclone.conf Drive remote (None when it has none)."""
+    import configparser
+
+    cp = configparser.RawConfigParser(strict=False)
+    try:
+        cp.read(conf, encoding="utf-8")
+        sec = cp[remote]
+        tk = json.loads(sec.get("token", ""))
+    except (configparser.Error, KeyError, ValueError, OSError):
+        return None
+    if not isinstance(tk, dict) or not tk.get("refresh_token"):
+        return None
+    blob = json.dumps({
+        "token": tk.get("access_token", ""), "refresh_token": tk["refresh_token"],
+        # rclone's own public client when the remote has none of its own
+        "client_id": sec.get("client_id") or "202264815644.apps.googleusercontent.com",
+        "client_secret": sec.get("client_secret") or "X4Z3ca8xfWDb1Voo-F9a7ZxJ",
+    }).encode()
+    try:
+        return Token(blob, "rclone")
+    except ValueError:
+        return None
+
+
+async def real_name(fid, tokens=(), confs=()):
+    """The real Drive name of a file / folder: your token.pickle, your rclone login, then the public page. '' if unknown."""
+    async with new_session() as ses:
+        toks = []
+        for label, path in tokens:
+            try:
+                with open(path, "rb") as fh:
+                    toks.append(Token(fh.read(), label))
+            except (OSError, ValueError):
+                pass
+        for conf, remote in confs:
+            tk = token_from_conf(conf, remote)
+            if tk:
+                toks.append(tk)
+        for tk in toks:
+            try:
+                return (await asyncio.wait_for(meta(ses, tk, fid), 25))["name"]
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            return await asyncio.wait_for(public_title(ses, fid), 25)
+        except Exception:  # noqa: BLE001
+            return ""
 
 
 async def public_list(ses, fid):
