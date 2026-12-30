@@ -387,3 +387,7 @@ When a big video is split into parts (Premium session, 4 GB):
 - Auto Rename without `{part}`: the parts get no part text.
 - No Auto Rename: `name.part001.mkv` like before.
 The file name on Telegram is still cut to 64 characters; the caption keeps the full name.
+
+## v1.24.33: Split status
+
+While a video bigger than the upload limit is cut into parts, the status shows `Split` instead of `Upload 0%`.

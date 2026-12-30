@@ -2354,7 +2354,10 @@ async def upload_all(t, files, s):
                 raise Cancelled
             t.name = shown(t, f)
             # split only now: the disk holds the parts of ONE file at a time, and every part is deleted once it is sent
+            if os.path.getsize(f) > limit:
+                t.status = "Split"  # cutting a big video takes minutes on a small dyno: do not show "Upload 0%"
             parts = await split_big(f, limit, s["equal"], None, media=not s["as_doc"] and U.media_kind(f) == "video")
+            t.status = f"Upload ({finished}/{n})" if n > 1 else "Upload"
             parts = name_parts(t, f, parts)
             res, base = [], 0
             for pf in parts:
