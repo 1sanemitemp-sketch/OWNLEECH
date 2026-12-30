@@ -408,6 +408,9 @@ class Task:
         self.status = "Download"
         self.capnames = {}
         self.fullnames = {}  # name on disk (cut for Telegram) -> full name, shown in /status
+        self.partdisk = {}  # name on disk -> file name with the {part} marker (Auto Rename has {part})
+        self.partcap = {}  # name on disk -> caption name with the {part} marker
+        self.has_tpl = False  # an Auto Rename format was applied to this task
         self.owner = user.id == C.OWNER_ID
         self.engine = "-"
         self.name = guess_name(link, self.new_name)
@@ -1481,10 +1484,20 @@ async def smart_names(t, files, s, auto=True):
     for k, f in enumerate(files):
         d, n = os.path.split(f)
         core = n
+        marked = None
         if auto and tpl:
-            core = await R.auto_renamed(tpl, n, f, k if counting else None)
+            t.has_tpl = True
+            if R.has_part(tpl):  # {part}: render once with a marker, the number is filled in when the file is split
+                marked = await R.auto_renamed(R.mark_parts(tpl), n, f, k if counting else None)
+                core = R.drop_parts(marked)
+            else:
+                core = await R.auto_renamed(tpl, n, f, k if counting else None)
         core = U.clean_name(core, s)
         final = U.affix_name(core, s)
+        if marked is not None:
+            mcore = U.clean_name(marked, s)
+            t.partdisk[final] = U.affix_name(mcore, s)
+            t.partcap[final] = U.caption_name(mcore, s)
         if final != n:
             dst = unique_path(d, final)
             os.rename(f, dst)
@@ -1492,6 +1505,43 @@ async def smart_names(t, files, s, auto=True):
             final = os.path.basename(dst)
         t.capnames[final] = U.caption_name(core, s)
         out.append(f)
+    return out
+
+
+PART_FILE = re.compile(r"^(.*)\.part(\d{3})(\.[^.]+)$")
+
+
+def name_parts(t, parent, parts):
+    """Playable video parts (name.part001.mkv): file name + caption of every part.
+
+    Auto Rename with {part}   -> the part number goes where {part} is.
+    Auto Rename without {part} -> no part text at all.
+    No Auto Rename            -> name.part001.mkv, like before.
+    The caption always carries the FULL name (the file name on Telegram is cut to 64 characters)."""
+    pname = os.path.basename(parent)
+    out = []
+    for j, pf in enumerate(parts, 1):
+        m = PART_FILE.match(os.path.basename(pf))
+        if not m or len(parts) < 2:
+            out.append(pf)
+            continue
+        if pname in t.partdisk:
+            disk = R.fill_parts(t.partdisk[pname], j)
+            cap = R.fill_parts(t.partcap[pname], j)
+        elif t.has_tpl:
+            disk, cap = pname, cap_name_of(t, pname)
+        else:
+            disk = os.path.basename(pf)
+            stem_cap, dot, ext_cap = cap_name_of(t, pname).rpartition(".")
+            cap = f"{stem_cap}.part{m.group(2)}{dot}{ext_cap}" if dot else cap_name_of(t, pname)
+        stem, ext = os.path.splitext(U.safe_filename(disk))
+        if len(stem + ext) > C.LONG_NAME:
+            stem = cut_name(stem, ext, C.LONG_NAME - len(ext))
+        dst = os.path.join(os.path.dirname(pf), f"_p{j:03}", stem + ext)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(pf, dst)
+        t.capnames[os.path.basename(dst)] = cap
+        out.append(dst)
     return out
 
 
@@ -1563,6 +1613,9 @@ def fit_names(t, files, limit):
         os.rename(f, dst)
         t.capnames[new] = t.capnames.get(n) or html.escape(n)
         t.fullnames[new] = t.fullnames.get(n, n)
+        for store in (t.partdisk, t.partcap):
+            if n in store:
+                store[new] = store[n]
         log.info("task %s: file name cut for Telegram: %r -> %r", t.id, n, new)
         out.append(dst)
     return out
@@ -2302,6 +2355,7 @@ async def upload_all(t, files, s):
             t.name = shown(t, f)
             # split only now: the disk holds the parts of ONE file at a time, and every part is deleted once it is sent
             parts = await split_big(f, limit, s["equal"], None, media=not s["as_doc"] and U.media_kind(f) == "video")
+            parts = name_parts(t, f, parts)
             res, base = [], 0
             for pf in parts:
                 psize = os.path.getsize(pf)
@@ -3461,7 +3515,9 @@ USAGE = {
         "/us is not changed and not needed. It is applied to every file (also after -e / -z). "
         "-n stays the plain new name (the archive / file name), -ar renames the final files.\n"
         "Placeholders: {name} {year} {season} {episode} {audio} {quality} {resolution} {ott} {languages} "
-        "{subtitles} {shortlang} {shortsub} {lib} {duration} {extension} {raw_name} {file_name}\n\n"
+        "{subtitles} {shortlang} {shortsub} {lib} {duration} {extension} {raw_name} {file_name}\n"
+        "<code>{part}</code> = part number when a big file is split (1, 2 ... | <code>{2part}</code> = 01, 02). "
+        "Without {part} the parts get no part text; the caption always keeps the full name.\n\n"
         "<b>Counter</b> (numbers the files of the task 1, 2, 3 ... in order):\n"
         "<code>{n}</code> = 1, 2, 3 ... 99, 100\n<code>{nn}</code> = 01, 02 ... 99, 100\n<code>{nnn}</code> = 001, 002 ... 100\n"
         "<code>{32n}</code> = starts at 32: 32, 33, 34 ...  <code>{05nn}</code> = starts at 05: 05, 06, 07 ...\n"

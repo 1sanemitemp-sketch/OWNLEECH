@@ -309,6 +309,33 @@ def render_auto_number(template, name, index=None):
     return AUTO_TOKEN.sub(one, template)
 
 
+# {part} / {2part} / {3part}: number of the 4 GB part (1, 01, 001). Only used when a big file is split.
+PART_TOKEN = re.compile(r"\{(\d*)part\}")
+_PART_MARK = re.compile(r"ZZPART(\d?)Z")
+
+
+def has_part(template):
+    return bool(template and PART_TOKEN.search(template))
+
+
+def mark_parts(template):
+    """{part} -> an alphanumeric marker that survives renaming; fill_parts() puts the real number in later."""
+    return PART_TOKEN.sub(lambda m: f"ZZPART{m.group(1)}Z", template)
+
+
+def fill_parts(text, number):
+    return _PART_MARK.sub(lambda m: str(number).zfill(int(m.group(1)) if m.group(1) else 1), text)
+
+
+def drop_parts(text):
+    """File that is NOT split: remove the marker together with a "Part" / "Pt" word right before it."""
+    text = re.sub(r"(?i)[\s._-]*\b(?:part|pt)[\s._-]*ZZPART\d?Z", "", text)
+    text = _PART_MARK.sub("", text)
+    text = re.sub(r"\[\s*\]|\(\s*\)", "", text)
+    text = re.sub(r"[ ]{2,}", " ", text)
+    return re.sub(r"[\s._-]+(\.\w{2,5})$", r"\1", text)
+
+
 def has_counter(template):
     return bool(template and (NUM_TOKEN.search(template) or AUTO_TOKEN.search(template)))
 

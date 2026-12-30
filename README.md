@@ -378,3 +378,12 @@ Status / finished messages: the Out Mode shows ` (Zip)` or ` (Unzip)` when you u
 ## v1.24.31: mirror finished message
 
 The PixelDrain / GDrive / RClone finished message is now a clean WZML-X style block (name, Task Size, Time Taken, In Mode, Out Mode, Type, Files, Path, Task By). It is also copied to your bot PM when the command was used in a group, and sent to the mirror log chat.
+
+## v1.24.32: Auto Rename + 4 GB parts
+
+When a big video is split into parts (Premium session, 4 GB):
+- **Caption** always shows the FULL name (before, a name cut to 64 characters showed in the caption of the parts).
+- Auto Rename with `{part}` (or `{2part}` = 01, `{3part}` = 001): the part number goes where you wrote it, e.g. `{name} {year} {resolution} Part {part}{extension}`. A file that is not split gets no part text.
+- Auto Rename without `{part}`: the parts get no part text.
+- No Auto Rename: `name.part001.mkv` like before.
+The file name on Telegram is still cut to 64 characters; the caption keeps the full name.
