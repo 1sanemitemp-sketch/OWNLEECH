@@ -391,3 +391,7 @@ The file name on Telegram is still cut to 64 characters; the caption keeps the f
 ## v1.24.33: Split status
 
 While a video bigger than the upload limit is cut into parts, the status shows `Split` instead of `Upload 0%`.
+
+## v1.24.34: full name in "Leech Completed"
+
+The finished message (and its file links) shows the FULL file name, like /status does, not the name cut to 64 characters for Telegram.

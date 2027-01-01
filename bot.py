@@ -2486,7 +2486,7 @@ async def finish_ok(t, files, delivered):
             except Exception:  # noqa: BLE001
                 link = None
             if link:
-                lines.append(f'<a href="{html.escape(link, quote=True)}">{html.escape(fname)}</a>')
+                lines.append(f'<a href="{html.escape(link, quote=True)}">{html.escape(shown(t, fname))}</a>')
     where = where_text(t)
     text = (
         "✅ <b>Leech Completed</b>\n\n"
@@ -2730,7 +2730,7 @@ async def run_task(t):
             await up_wait(t)
             return await cloud_upload(t, files)
         limit = S.split_limit(s)
-        t.final_name = os.path.basename(files[0]) if len(files) == 1 and os.path.getsize(files[0]) <= limit else t.name
+        t.final_name = shown(t, files[0]) if len(files) == 1 and os.path.getsize(files[0]) <= limit else t.name  # FULL name, like /status
         await up_wait(t)
         delivered = await upload_all(t, files, s)
         await finish_ok(t, files, delivered)
