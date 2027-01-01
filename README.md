@@ -395,3 +395,12 @@ While a video bigger than the upload limit is cut into parts, the status shows `
 ## v1.24.34: full name in "Leech Completed"
 
 The finished message (and its file links) shows the FULL file name, like /status does, not the name cut to 64 characters for Telegram.
+
+## v1.24.35: /broadcast (owner)
+
+Like WZML-X: reply to any message with `/broadcast` (short `/bc`, with your command suffix, e.g. `/bc2`) and the bot sends it to every PM user of THIS bot.
+- `-f` forward with the tag, `-q` quiet (no notification): `/bc -q -f`
+- the result shows Total / Success / Blocked / Deleted / Unsuccess and a **Broadcast ID**
+- `/bc ID -e` (reply to the edited message) edits the sent messages, `/bc ID -d` deletes them (only until the next restart; forwarded messages can only be deleted)
+- needs `DATABASE_URL` (the PM user list is saved there). Everybody who writes to the bot in PM is added to the list automatically; blocked or deleted accounts are removed. Users from before this update join the list when they message the bot again (users with saved /us settings are included at once).
+- every bot has its own list, so run the command on each bot.

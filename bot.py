@@ -2918,6 +2918,8 @@ def help_text(owner=False):
             f"{_c('botsettings', 'bs')}: Bot settings (task limits, size limits ...).",
             f"{_c('authorize', 'a')} [id]: Authorize a chat or a user.",
             f"{_c('unauthorize', 'ua')} [id]: Unauthorize a chat or a user.",
+            f"{_c('broadcast', 'bc')}: Reply to a message to send it to every PM user "
+            "(<code>-f</code> forward, <code>-q</code> quiet; <code>bc_id -e</code> edit, <code>bc_id -d</code> delete).",
             f"/log{SUF}: Get the bot log file (send it to the developer when something breaks).",
         ]
     return "\n".join(lines)
@@ -2943,6 +2945,7 @@ OWNER_COMMANDS = USER_COMMANDS + [
     ("authorize", "Authorize a user or group • short: /a"),
     ("unauthorize", "Remove authorization • short: /ua"),
     ("log", "Get the bot log file (owner)"),
+    ("broadcast", "Broadcast a replied message to all PM users (owner) • short: /bc"),
     ("restart", "Restart the bot and update it from GitHub (owner) • short: /r"),
 ]
 
@@ -3182,6 +3185,181 @@ async def stats_cb(_, q):
         view, text = "main", STATS_HOME
     await edit(q.message, text, stats_rows(view))
     await q.answer()
+
+
+# ------------------------------------------------------------------ /broadcast (owner only, like WZML-X)
+PM_USERS = set()  # everybody who wrote to the bot in a private chat
+try:
+    PM_USERS.update(int(x) for x in (db.kv_get("pm_users", []) or []))
+except Exception:  # noqa: BLE001
+    pass
+BC_CACHE = {}  # broadcast id -> {"msgs": [(uid, message_id)], "fwd": bool}; kept until the bot restarts
+
+BC_STATUS = (
+    "⌬  <b><i>Broadcast Stats :</i></b>\n"
+    "┠ <b>Total Users:</b> <code>{t}</code>\n"
+    "┠ <b>Success:</b> <code>{s}</code>\n"
+    "┠ <b>Blocked Users:</b> <code>{b}</code>\n"
+    "┠ <b>Deleted Accounts:</b> <code>{d}</code>\n"
+    "┖ <b>Unsuccess Attempt:</b> <code>{u}</code>"
+)
+BC_USAGE = (
+    "<b>By replying to msg to Broadcast:</b>\n/broadcast{S} bc_id -d -e -f -q\n\n"
+    "<b>Forward Broadcast with Tag:</b> -f or -forward\n/bc{S} [reply_msg] -f\n\n"
+    "<b>Quietly Broadcast msg:</b> -q or -quiet\n/bc{S} [reply_msg] -q -f\n\n"
+    "<b>Edit Broadcast msg:</b> -e or -edit\n/bc{S} [reply_edited_msg] broadcast_id -e\n\n"
+    "<b>Delete Broadcast msg:</b> -d or -delete\n/bc{S} broadcast_id -d\n\n"
+    "<b>Notes:</b>\n1. Broadcast msgs can be only edited or deleted until restart.\n2. Forwarded msgs can't be Edited"
+)
+
+
+def pm_remember(uid):
+    if uid and uid not in PM_USERS:
+        PM_USERS.add(uid)
+        db.kv_set("pm_users", sorted(PM_USERS))
+
+
+def pm_forget(uid):
+    if uid in PM_USERS:
+        PM_USERS.discard(uid)
+        db.kv_set("pm_users", sorted(PM_USERS))
+
+
+@app.on_message(filters.private, group=-10)
+async def pm_track(_, m):
+    u = m.from_user
+    if u and not u.is_bot:
+        pm_remember(u.id)
+
+
+def bc_targets():
+    """PM users of this bot (+ users that have saved settings), the owner first."""
+    ids = set(PM_USERS)
+    try:
+        ids.update(int(x) for x in db.users_all())
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(ids, key=lambda x: (x != C.OWNER_ID, x))
+
+
+async def bc_call(fn, *a, **kw):
+    """One Telegram call, repeated once after a FloodWait."""
+    try:
+        return await fn(*a, **kw)
+    except errors.FloodWait as e:
+        await asyncio.sleep(getattr(e, "value", 5) * 1.1)
+        return await fn(*a, **kw)
+
+
+async def bc_delete(m, bc_id):
+    wait = await reply(m, "<i>Deleting the Broadcasted Message! Please Wait ...</i>")
+    total = ok = bad = 0
+    for uid, mid in BC_CACHE[bc_id]["msgs"]:
+        try:
+            await bc_call(app.delete_messages, uid, mid)
+            ok += 1
+        except Exception as e:  # noqa: BLE001
+            log.warning("broadcast delete for %s failed: %r", uid, e)
+            bad += 1
+        total += 1
+    await edit(
+        wait,
+        "⌬  <b><i>Broadcast Deleted Stats :</i></b>\n"
+        f"┠ <b>Total Users:</b> <code>{total}</code>\n┠ <b>Success:</b> <code>{ok}</code>\n"
+        f"┖ <b>Failed Attempts:</b> <code>{bad}</code>\n\n<b>Broadcast ID:</b> <code>{bc_id}</code>",
+    )
+
+
+async def bc_edit(m, bc_id, rply):
+    if BC_CACHE[bc_id]["fwd"]:
+        return await reply(m, "<i>Forwarded Messages can't be Edited, Only can be Deleted!</i>")
+    wait = await reply(m, "<i>Editing the Broadcasted Message! Please Wait ...</i>")
+    total = ok = bad = 0
+    for uid, mid in BC_CACHE[bc_id]["msgs"]:
+        try:
+            if rply.media:
+                await bc_call(app.edit_message_caption, uid, mid, rply.caption or "",
+                              caption_entities=rply.caption_entities, reply_markup=rply.reply_markup)
+            else:
+                await bc_call(app.edit_message_text, uid, mid, rply.text or "",
+                              entities=rply.entities, reply_markup=rply.reply_markup)
+            ok += 1
+            await asyncio.sleep(0.3)
+        except errors.MessageNotModified:
+            ok += 1
+        except Exception as e:  # noqa: BLE001
+            log.warning("broadcast edit for %s failed: %r", uid, e)
+            bad += 1
+        total += 1
+    await edit(
+        wait,
+        "⌬  <b><i>Broadcast Edited Stats :</i></b>\n"
+        f"┠ <b>Total Users:</b> <code>{total}</code>\n┠ <b>Success:</b> <code>{ok}</code>\n"
+        f"┖ <b>Failed Attempts:</b> <code>{bad}</code>\n\n<b>Broadcast ID:</b> <code>{bc_id}</code>",
+    )
+
+
+@app.on_message(filters.command(cmds("broadcast", "bc")))
+async def broadcast_cmd(_, m):
+    if not (m.from_user and m.from_user.id == C.OWNER_ID):
+        return
+    if not db.ENABLED:
+        return await reply(m, "DATABASE_URL not provided to fetch PM Users!")
+    rply = m.reply_to_message
+    args = m.command[1:]
+    bc_id = ""
+    flags = {a.lower() for a in args if a.startswith("-")}
+    ids = [a for a in args if not a.startswith("-")]
+    if ids:
+        bc_id = ids[0] if ids[0] in BC_CACHE else ""
+        if not bc_id:
+            return await reply(m, "<i>Broadcast ID not found! After Restart, you can't edit or delete broadcasted messages...</i>")
+    forwarded = bool(rply) and bool(flags & {"-f", "-forward"})
+    quiet = bool(rply) and bool(flags & {"-q", "-quiet"})
+    if not bc_id and not rply:
+        return await reply(m, BC_USAGE.replace("{S}", SUF))
+    if bc_id and flags & {"-d", "-delete"}:
+        return await bc_delete(m, bc_id)
+    if bc_id and rply and flags & {"-e", "-edit"}:
+        return await bc_edit(m, bc_id, rply)
+    if not rply:
+        return await reply(m, BC_USAGE.replace("{S}", SUF))
+
+    start, upd = time.time(), time.time()
+    wait = await reply(m, BC_STATUS.format(t=0, s=0, b=0, d=0, u=0))
+    t = s = b = d = u = 0
+    msgs = []
+    for uid in bc_targets():
+        sent = None
+        try:
+            if forwarded:
+                sent = await bc_call(rply.forward, uid, disable_notification=quiet)
+            else:
+                sent = await bc_call(rply.copy, uid, disable_notification=quiet)
+            s += 1
+        except errors.UserIsBlocked:
+            pm_forget(uid)
+            b += 1
+        except errors.InputUserDeactivated:
+            pm_forget(uid)
+            d += 1
+        except Exception as e:  # noqa: BLE001
+            log.warning("broadcast to %s failed: %r", uid, e)
+            u += 1
+        if sent:
+            msgs.append((uid, sent.id))
+        t += 1
+        await asyncio.sleep(0.05)
+        if time.time() - upd > 10:
+            await edit(wait, BC_STATUS.format(t=t, s=s, b=b, d=d, u=u))
+            upd = time.time()
+    bc_hash = secrets.token_hex(5)
+    BC_CACHE[bc_hash] = {"msgs": msgs, "fwd": forwarded}
+    await edit(
+        wait,
+        f"{BC_STATUS.format(t=t, s=s, b=b, d=d, u=u)}\n\n<b>Elapsed Time:</b> <code>{U.htime(time.time() - start)}</code>\n"
+        f"<b>Broadcast ID:</b> <code>{bc_hash}</code>",
+    )
 
 
 # ------------------------------------------------------------------ handlers: /restart (owner only)
